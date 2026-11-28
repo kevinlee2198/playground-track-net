@@ -95,7 +95,7 @@ playground-track-net/
     test_pipeline.py    # End to end: train, evaluate, check-data, infer (streaming), badminton extract-frames (77 tests)
     test_held_out.py    # The test split and held-out videos need --final; no held-out game in train or val (34 tests)
     test_hooks.py       # Guard hooks in .claude/hooks/: held-out paths, --final, memory cap (237 tests)
-    test_labeling.py    # Labelling tool: frame preparation, label CSV, HTTP API, main.py label, the page's script via Node (139 tests)
+    test_labeling.py    # Labelling tool: frame preparation, label CSV, HTTP API, main.py label, the page's script via Node (140 tests)
     js/label_page_test.js # The page's script in a stubbed browser with a fake clock (run by test_labeling.py)
   docs/
     data-sources.md     # Dataset links, licences, verification log
@@ -121,11 +121,11 @@ playground-track-net/
 | Training (trainer, AMP, evaluation, resumable checkpoints, configs with `base:`) | Done; five full 30-epoch runs | 71 in `test_training.py` |
 | Inference (postprocess, Kalman tracker, streaming video I/O) | Done; run on one real clip (before it streamed) | 62 in `test_inference.py` |
 | CLI (`train` / `evaluate` / `check-data` / `extract-frames` / `infer` subcommands) | Done | 77 in `test_pipeline.py` |
-| Guards (test split behind `--final`; Claude Code hooks for held-out paths and the memory cap) | Done | 34 in `test_held_out.py`, 236 in `test_hooks.py` |
-| Hand-labelling tool (`main.py label`, local web page) | Done; tried on a synthetic clip only | 129 in `test_labeling.py`, one of which runs 30 cases of the page's script in Node against a stubbed browser (no real browser) |
+| Guards (test split behind `--final`; Claude Code hooks for held-out paths and the memory cap) | Done | 34 in `test_held_out.py`, 237 in `test_hooks.py` |
+| Hand-labelling tool (`main.py label`, local web page) | Done; tried on one real 1080p clip (59 frames labelled) | 140 in `test_labeling.py`, one of which runs 48 cases of the page's script in Node against a stubbed browser (no real browser) |
 | Full training run + published weights | Baseline trained and scored on validation ([results](docs/2026-11-16-training-results.md)); no weights published | — |
 
-**Total: 865 tests (about 100 s serially, fully synthetic).** "Done" above means implemented and tested. The tests use synthetic frames only, including a miniature tennis dataset with 1280x720 frames and the real `Label.csv` header, and a miniature badminton dataset of tiny mp4 rally videos written by the tests; `test_pipeline.py` trains, evaluates and runs inference with the real TrackNet at 128x72. They pass on CPU; on a machine with CUDA the Trainer picks the GPU, so the Trainer and pipeline tests run there.
+**Total: 866 tests (about 100 s serially, fully synthetic).** "Done" above means implemented and tested. The tests use synthetic frames only, including a miniature tennis dataset with 1280x720 frames and the real `Label.csv` header, and a miniature badminton dataset of tiny mp4 rally videos written by the tests; `test_pipeline.py` trains, evaluates and runs inference with the real TrackNet at 128x72. They pass on CPU; on a machine with CUDA the Trainer picks the GPU, so the Trainer and pipeline tests run there.
 
 ## Known Issues
 
@@ -291,23 +291,23 @@ A video is decoded once, in order, into JPEGs next to the CSV (`labels/clip.fram
 
 Two files sit beside the CSV. `labels/clip.csv.source.json` records the frames the CSV labels (for a video: its name, size, modification time and frame count; for a directory: its path and its files' names and sizes), and a later run refuses to resume the CSV on anything else, naming what differs; this check, and a busy port, fail within a second, before any frame is decoded or anything written. `labels/clip.csv.lock` is held while the server runs, so a second run on the same CSV stops at once. One page writes at a time: each page load takes over writing from the pages loaded before it, and a tab loaded earlier, or left open from an earlier run, stops with "another tab or a newer run has taken over: reload this page" at its next change, saving nothing. Like `infer`, `label` refuses a video in held-out test data (tennis `game8`–`game10`, badminton `Test`) unless the owner passes `--final`.
 
-A frame takes a label only after it has been on screen for 250 ms, and a held key labels one frame; a click or key that comes sooner (the second click of a double click, say) saves nothing, and the status line says why. The 250 ms start again when you come back to the window, so if you click the page to come back to it, the click is not taken as a label. A click is refused if the pointer moved more than 2 px between press and release (a drag), and touch is refused: there is no magnifier for it.
+A frame takes a label only after it has been on screen for 250 ms, and a held key labels one frame; a click or key that comes sooner (the second click of a double click, say) saves nothing, and the status line says why. The 250 ms start again when you come back to the window, so if you click the page to come back to it, the click is not taken as a label. A click is refused if the pointer moved more than 2 px between press and release (a drag), or if the frame moved or changed size between them (the window was resized), and touch is refused: there is no magnifier for it.
 
 Before a long session:
 
-- **Where to click** (this project's convention): a sharp ball, its centre; a motion-blurred streak, the centre of the streak (Shift+click if it is faint); a ball partly cut off by the frame edge, Shift+click on the visible part; a ball hidden behind a player or a post, `U` (cannot tell), so the frame is left out of scoring; a ball out of the frame or not in play, `N`.
+- **Where to click** (this project's convention): a sharp ball, its centre; a motion-blurred streak, the centre of the streak (Shift+click if it is faint); a ball partly cut off by the frame edge, Shift+click on the visible part; a ball fully hidden behind a player or a post, `U` (cannot tell), so the frame is left out of scoring; a ball out of the frame or not in play, `N`.
 - **The status line**: red means nothing was saved for that input, and says why. An input made while the last change was still being saved is refused, and stays listed in red until your next input. "Failed to fetch" means the server has stopped: run the same command again and reload the page. Every label the page reported as saved is in the CSV, and the page reopens at the first unlabelled frame.
 - Keep `--out` on the Linux disk, not under `/mnt/c`: every save syncs the file and its directory, and locking there is untested.
 - A `<out>.lock` left behind after a crash is harmless. Do not move or re-save the video once labelling has started: the tool refuses to continue against a changed source, and says what differs. Use one tab.
 
-The page shows the frame as large as the window allows, and a magnifier showing the area round the cursor 8 times enlarged, with a crosshair where the click will land. The ball is about 10 px across in 1080p footage and labels are scored at 4 px, so aim with the magnifier.
+The page shows the frame as large as the window allows, and a magnifier showing the area round the cursor 8 times enlarged, with a crosshair where the click will land. The ball is about 10 px across in 1080p footage and labels are scored at 4 px, so aim with the magnifier. The four label choices (click, Shift+click, `N` or Space, `U`) and the keys used most are listed along the bottom edge of the page, above the status line; `H` shows the full list.
 
 | Key | Action |
 |-----|--------|
-| Click | ball here, visible (1); save and go to the next frame |
-| Shift+click | ball here but hard to see (2) |
-| `N` or Space | no ball in the frame (0); next frame |
-| `U` | cannot tell (3); next frame |
+| Click | ball (1), sharp or blurred: its centre, or the centre of the streak; save and go to the next frame |
+| Shift+click | ball, hard to see (2): faint, partly hidden or cut off by the frame edge; next frame |
+| `N` or Space | no ball (0): out of the frame or not in play; next frame |
+| `U` | cannot tell (3): fully hidden behind a player or a post, so left out of scoring; next frame |
 | Left/Right or `A`/`D` | previous/next frame without labelling |
 | Backspace or Delete | clear this frame's label |
 | `G` | first unlabelled frame |
@@ -315,7 +315,7 @@ The page shows the frame as large as the window allows, and a magnifier showing 
 | `T` | hide or show the marks (a ring on this frame's label, faint dots on your labels of the two previous frames) |
 | `H` or `?` | help |
 
-The CSV has the `Frame,Visibility,X,Y` layout `load_labels` reads, one row per labelled frame. X and Y are source pixels with pixel centres at integers (the centre of the top-left pixel is 0.00, 0.00). Visibility `1` is a visible ball and `2` a ball that is there but hard to see (blurred or partly hidden), both with X and Y; `0` means no ball in the frame and `3` that the labeller cannot tell, both without X and Y. Frames marked `3` are to be left out when scoring; `load_labels` counts them as ball-absent by default.
+The CSV has the `Frame,Visibility,X,Y` layout `load_labels` reads, one row per labelled frame. X and Y are source pixels with pixel centres at integers (the centre of the top-left pixel is 0.00, 0.00). Visibility `1` is a visible ball and `2` a ball that is there but hard to see (faint, partly hidden or cut off by the frame edge), both with X and Y; `0` means no ball in the frame and `3` that the labeller cannot tell, both without X and Y. Frames marked `3` are to be left out when scoring; `load_labels` counts them as ball-absent by default.
 
 The page never shows a model's prediction. These labels are evaluation data for footage the models find hard; a pre-filled guess would pull the labeller toward the model's answer, and the measured miss rate with it.
 

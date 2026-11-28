@@ -5,6 +5,7 @@ import errno
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -642,6 +643,41 @@ def test_page_and_scripts_are_served(server: LabelServer):
         assert word in body
 
 
+def _squashed(html: str) -> str:
+    """The text of `html` without its tags and white space, so that markup and
+    spacing do not count when comparing wording."""
+    return re.sub(r"<[^>]+>|\s", "", html)
+
+
+def test_legend_help_and_status_line_name_each_choice_alike(server: LabelServer):
+    """Each label choice has its key and the same words in the legend below the
+    frame, in the help and in the status line (VISIBILITY_NAMES in page.js),
+    and the legend's rings have the colours page.js draws labels in
+    (RING_COLOURS)."""
+    page = request(server, "GET", "/")[2].decode()
+    legend = _squashed(
+        page[page.index('<div id="legend">') : page.index('<div id="status">')]
+    )
+    help_table = _squashed(page[page.index('<div id="help"') : page.index("</table>")])
+    script = (STATIC / "page.js").read_text()
+    names_found = re.search(r"VISIBILITY_NAMES = \{(.*)\};", script)
+    assert names_found, "VISIBILITY_NAMES not found in page.js"
+    names = dict(re.findall(r'(\d): "([^"]+)"', names_found[1]))
+    for keys, visibility in [
+        ("Click", "1"),
+        ("Shift+click", "2"),
+        ("N or Space", "0"),
+        ("U", "3"),
+    ]:
+        choice = _squashed(f"{keys} {names[visibility]}")
+        assert choice in legend, choice
+        assert f"{choice}({visibility})" in help_table, choice
+    colours = re.search(r"RING_COLOURS = \{ 1: \"(#\w+)\", 2: \"(#\w+)\" \}", script)
+    assert colours, "RING_COLOURS not found in page.js"
+    assert f".ring.ball {{ border-color: {colours[1]}; }}" in page
+    assert f".ring.hard {{ border-color: {colours[2]}; }}" in page
+
+
 def test_frame_is_the_image_with_a_cache_header(server: LabelServer):
     status, response, body = request(server, "GET", "/frames/2?v=abc")
     assert status == 200
@@ -1136,4 +1172,4 @@ def test_page_script_in_a_stubbed_browser(node: str):
     results = run_node(node, str(PAGE_TESTS), str(STATIC))
     failures = "\n\n".join(f"{f['name']}:\n{f['message']}" for f in results["failed"])
     assert not results["failed"], failures
-    assert len(results["passed"]) >= 30
+    assert len(results["passed"]) >= 48

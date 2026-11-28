@@ -36,21 +36,23 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
   const clock = { now: 1000 };
   const calls = [], requests = [], held = [], loads = {}, imageUrls = [];
   let rafQueue = [];
-  const layout = { rect: { ...RECT }, innerWidth: 800, innerHeight: 480 };
-  const winListeners = {}, docListeners = {};
+  // rect: the view's; barHeight: that of #bar (the legend and status line), along the bottom
+  const layout = { rect: { ...RECT }, innerWidth: 800, innerHeight: 480, barHeight: 30 };
+  const winListeners = {}, docListeners = {}, cssVars = {};
   function element(id) {
     const listeners = {};
     return {
-      id, hidden: id === "mag" || id === "help", style: {}, width: 300, height: 150,
-      offsetHeight: 30, textContent: "",
+      id, hidden: id === "mag" || id === "help", style: {}, width: 300, height: 150, textContent: "",
       classList: { set: new Set(), toggle(c, on) { if (on) this.set.add(c); else this.set.delete(c); } },
       getContext: () => context(id, calls),
-      getBoundingClientRect: () => ({ ...layout.rect }),
+      getBoundingClientRect: () => (id === "bar" ? { height: layout.barHeight } : { ...layout.rect }),
+      listeners,
       addEventListener: (type, fn) => { listeners[type] = fn; },
       fire: (type, e) => listeners[type](e),
     };
   }
-  const els = { view: element("view"), mag: element("mag"), status: element("status"), help: element("help") };
+  const els = {};
+  for (const id of ["view", "mag", "bar", "status", "help"]) els[id] = element(id);
   class FakeImage {
     constructor() { this.complete = false; this.naturalWidth = 0; this.naturalHeight = 0; }
     set src(url) {
@@ -80,7 +82,7 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
     : { status: 200, body: { deleted: 0 } };
   const document = {
     getElementById: (id) => els[id],
-    documentElement: { style: { setProperty() {} } },
+    documentElement: { style: { setProperty(name, value) { cssVars[name] = value; } } },
     visibilityState: "visible",
     addEventListener: (type, fn) => { docListeners[type] = fn; },
   };
@@ -113,7 +115,7 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
   vm.runInContext(SOURCE, sandbox);
 
   const page = {
-    els, calls, requests, loads, layout, imageUrls,
+    els, calls, requests, loads, layout, imageUrls, winListeners, docListeners, cssVars,
     get state() { return sandbox.__state; },
     get status() { return els.status.textContent; },
     get errorShown() { return els.status.classList.set.has("error"); },
@@ -218,7 +220,42 @@ test("replacing a label says what it was", async () => {
   page.click(400, 225);
   await page.show();
   assert.equal(page.state.current, 1);
-  assert.ok(page.status.includes("frame 0 replaced: was 0 no ball"), page.status);
+  assert.ok(page.status.includes("frame 0 replaced: was no ball (0)"), page.status);
+});
+
+test("the status line names this frame's label in the legend's words", async () => {
+  const page = await makePage({
+    labels: {
+      0: { visibility: 1, x: 5, y: 6 },
+      1: { visibility: 2, x: 7.25, y: 8 },
+      2: { visibility: 0, x: null, y: null },
+      3: { visibility: 3, x: null, y: null },
+    },
+  }).start();  // at frame 4, the first unlabelled
+  const seen = [];
+  for (let frame = 4; frame >= 0; frame--) {
+    assert.equal(page.state.current, frame);
+    seen.unshift(page.status.split("   ·   ")[2]);
+    page.key("ArrowLeft");
+    page.paint();
+  }
+  assert.deepEqual(seen, [
+    "this frame: ball (1) at (5.00, 6.00)",
+    "this frame: ball, hard to see (2) at (7.25, 8.00)",
+    "this frame: no ball (0)",
+    "this frame: cannot tell (3)",
+    "this frame: unlabelled",
+  ]);
+});
+
+test("only the view takes the pointer: a click on the legend or the status line labels nothing", async () => {
+  const page = await makePage().start();
+  assert.deepEqual(Object.keys(page.els.view.listeners).sort(),
+    ["click", "pointerdown", "pointerleave", "pointermove"]);
+  for (const id of ["mag", "bar", "status", "help"])
+    assert.deepEqual(Object.keys(page.els[id].listeners), [], id);
+  assert.deepEqual(Object.keys(page.winListeners).sort(), ["blur", "focus", "keydown", "keyup", "resize"]);
+  assert.deepEqual(Object.keys(page.docListeners), ["visibilitychange"]);
 });
 
 // A frame takes a label only once it has been on screen for 250 ms
@@ -365,6 +402,34 @@ test("a click whose pointer moved more than 2 CSS px is refused", async () => {
   await page.show();
   assert.equal(page.puts().length, 0);
   assert.ok(page.status.includes("Frame 0 NOT saved: the pointer moved during the click"), page.status);
+});
+
+test("a click during which the view moved or changed size is refused", async () => {
+  const page = await makePage().start();
+  await page.look();
+  page.pointerDown(400, 225);
+  page.layout.rect = { left: 0, top: 0, width: 760, height: 427.5 };  // the window was resized
+  page.fireWindow("resize");
+  page.paint();
+  page.pointerUp(400, 225);
+  await page.show();
+  assert.equal(page.puts().length, 0);
+  assert.ok(page.status.includes("Frame 0 NOT saved: the page layout changed during the click"), page.status);
+  page.pointerDown(400, 225);  // in the new layout: taken
+  page.pointerUp(400, 225);
+  await page.settle();
+  assert.deepEqual(page.putUrls(), ["/api/labels/0"]);
+});
+
+test("a click during which the view only moved, keeping its size, is refused", async () => {
+  const page = await makePage().start();
+  await page.look();
+  page.pointerDown(400, 225);
+  page.layout.rect = { ...RECT, top: 12 };
+  page.pointerUp(400, 225);
+  await page.show();
+  assert.equal(page.puts().length, 0);
+  assert.ok(page.status.includes("Frame 0 NOT saved: the page layout changed during the click"), page.status);
 });
 
 test("a touch is refused: there is no magnifier for it", async () => {
@@ -684,6 +749,20 @@ test("the view's CSS size is its bitmap's, at any device pixel ratio", async () 
   page.paint();
   assert.equal(view.width, 1202);
   assert.equal(view.style.width, `${1202 / 1.5}px`);
+});
+
+test("the view fits above the legend and status line, and shrinks when the legend wraps", async () => {
+  const page = await makePage().start();
+  const view = page.els.view;
+  assert.deepEqual([view.style.width, view.style.height], ["800px", "450px"]);  // 480 - 30
+  assert.equal(page.cssVars["--bar"], "30px");  // the stage, and so the frame, ends above the bar
+  page.layout.barHeight = 65.4;  // a narrower window: the legend takes two lines (at 125%, a fraction)
+  page.layout.innerWidth = 760;
+  page.fireWindow("resize");
+  page.paint();
+  assert.equal(page.cssVars["--bar"], "66px");  // rounded up: the bar covers none of the frame
+  assert.deepEqual([view.width, view.height], [736, 414]);  // min(760 / 160, (480 - 66) / 90) = 4.6
+  assert.deepEqual([view.style.width, view.style.height], ["736px", "414px"]);
 });
 
 test("the magnifier is scaled for the device pixel ratio and avoids the cursor", async () => {
