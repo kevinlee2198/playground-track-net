@@ -76,6 +76,9 @@ playground-track-net/
     files.py            # Atomic, synced file writes and the lock that keeps one run per CSV
     server.py           # Local HTTP server (standard library) behind main.py label
     static/             # index.html and page.js (the labelling page), label_math.js (its pure functions)
+  speedtest/
+    pack.py             # Weight packs for the browser speed test: random weights, PyTorch's reference output, cost
+    static/             # page.html and bench.js (the test page), model.js (the U-Net in TensorFlow.js), pack_math.js (its pure functions)
   configs/
     default.yaml        # Training config with every key (optimizer, schedule, AMP, paths); flip off
     tennis_v2_baseline.yaml # default.yaml with the horizontal flip on: the first run
@@ -97,6 +100,8 @@ playground-track-net/
     test_hooks.py       # Guard hooks in .claude/hooks/: held-out paths, --final, memory cap (237 tests)
     test_labeling.py    # Labelling tool: frame preparation, label CSV, HTTP API, main.py label, the page's script via Node (140 tests)
     js/label_page_test.js # The page's script in a stubbed browser with a fake clock (run by test_labeling.py)
+    test_speedtest.py   # Browser speed test: backbone width, weight packs, the page's functions and network shape via Node (20 tests)
+    js/speedtest_test.js # The page's pure functions and the shape of its network (run by test_speedtest.py)
   docs/
     data-sources.md     # Dataset links, licences, verification log
     2026-11-15-pre-training-review.md        # Data, literature and code-readiness review
@@ -123,6 +128,7 @@ playground-track-net/
 | CLI (`train` / `evaluate` / `check-data` / `extract-frames` / `infer` subcommands) | Done | 77 in `test_pipeline.py` |
 | Guards (test split behind `--final`; Claude Code hooks for held-out paths and the memory cap) | Done | 34 in `test_held_out.py`, 237 in `test_hooks.py` |
 | Hand-labelling tool (`main.py label`, local web page) | Done; tried on one real 1080p clip (59 frames labelled) | 140 in `test_labeling.py`, one of which runs 48 cases of the page's script in Node against a stubbed browser (no real browser) |
+| Browser speed test (`speedtest/`: weight packs, a TensorFlow.js page) | Done; run on this laptop's GPU only, no phone yet | 20 in `test_speedtest.py` |
 | Full training run + published weights | Baseline trained and scored on validation ([results](docs/2026-11-16-training-results.md)); no weights published | — |
 
 **Total: 866 tests (about 100 s serially, fully synthetic).** "Done" above means implemented and tested. The tests use synthetic frames only, including a miniature tennis dataset with 1280x720 frames and the real `Label.csv` header, and a miniature badminton dataset of tiny mp4 rally videos written by the tests; `test_pipeline.py` trains, evaluates and runs inference with the real TrackNet at 128x72. They pass on CPU; on a machine with CUDA the Trainer picks the GPU, so the Trainer and pipeline tests run there.
@@ -318,6 +324,21 @@ The page shows the frame as large as the window allows, and a magnifier showing 
 The CSV has the `Frame,Visibility,X,Y` layout `load_labels` reads, one row per labelled frame. X and Y are source pixels with pixel centres at integers (the centre of the top-left pixel is 0.00, 0.00). Visibility `1` is a visible ball and `2` a ball that is there but hard to see (faint, partly hidden or cut off by the frame edge), both with X and Y; `0` means no ball in the frame and `3` that the labeller cannot tell, both without X and Y. Frames marked `3` are to be left out when scoring; `load_labels` counts them as ball-absent by default.
 
 The page never shows a model's prediction. These labels are evaluation data for footage the models find hard; a pre-filled guess would pull the labeller toward the model's answer, and the measured miss rate with it.
+
+### Browser speed test
+
+How fast the V2 network runs on a phone's graphics chip inside the browser, without building an app. `speedtest/static/` is a page that rebuilds the U-Net in TensorFlow.js (4.22.0, loaded from jsDelivr) and times one pass on three 512x288 frames, on WebGPU and then WebGL, for V2 (101 GMACs) and for the same network at half and quarter width (26 and 6.5 GMACs), which have never been trained and are there to show how the time falls with the cost.
+
+```bash
+# Write the weight pack: manifest.json and the weight files, 53 MB (keep it outside the repo)
+scripts/capped.sh uv run python -m speedtest.pack --out <dir>
+```
+
+The weights are random, since speed does not depend on their values, so no trained model is published. The pack also holds each network's output from PyTorch on a fixed input, and the page compares its own output with it, so a number is reported only beside whether the browser computed the right thing ("matches PyTorch", or "close" where a phone's WebGL works in half precision).
+
+Serve `page.html` with `pack_math.js`, `model.js`, `bench.js` and the pack's files beside it, over HTTPS (browsers offer WebGPU only there and on localhost). The page has no `<html>` or `<body>` of its own: it is written to be published as a Claude artifact, which adds them, and there it saves every result to the artifact's store. Anywhere else the results are in the table and in the page's `speedtest:record` events.
+
+On this laptop (RTX 3070, Edge 158) V2 takes about 80 ms a pass on WebGPU (78 and 87 ms in two runs), half width about 30 ms and quarter width about 17 ms; on WebGL, 2.0 to 2.5 s, about 180 ms and 78 ms. Every output matched PyTorch to 2e-6. Once a network takes over a second on a backend, the page does not try the wider ones there. No phone has been measured yet. The numbers are for this page's runtime: a native app on the phone's neural processor would not be bound by them.
 
 ## Dependencies
 
