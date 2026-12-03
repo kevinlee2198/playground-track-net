@@ -41,6 +41,7 @@ Datasets (links, licences, verification log): docs/data-sources.md
 - Use `torch.amp.autocast(device_type, dtype=torch.bfloat16)`, not deprecated `torch.cuda.amp`
 - No filterpy — custom NumPy Kalman filter instead (filterpy dead since 2018)
 - scipy for connected components (ndimage.label)
+- Comments: what may stay is the keep-list in `.claude/agents/comment-sicko.md`, the agent the `/no-comments` skill runs
 
 ## Architecture
 - models/ — U-Net backbone, TrackNet wrapper, WBCE loss, MDD module, R-STR head; checkpoint.py: `build_model` (the V2 model a config trains, 9 or 12 input channels), `load_model` (the model a checkpoint was trained as, plus its stored config), `load_model_weights`
