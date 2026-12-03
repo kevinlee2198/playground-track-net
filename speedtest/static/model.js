@@ -22,29 +22,43 @@ const TrackNetJs = (function () {
     function groupNorm(x, scale, shift) {
       const [, height, width, channels] = x.shape;
       const perGroup = channels / GROUPS;
-      const grouped = tf.reshape(x, [height, width, GROUPS, perGroup]);
-      const { mean, variance } = tf.moments(grouped, [0, 1, 3], true);
-      const perChannel = (stat) => tf.reshape(tf.tile(stat, [1, 1, 1, perGroup]), [channels]);
-      return tf.batchNorm(x, perChannel(mean), perChannel(variance), shift, scale, EPSILON);
+      const [mean, variance] = tf.tidy(() => {
+        const grouped = tf.reshape(x, [height, width, GROUPS, perGroup]);
+        const stats = tf.moments(grouped, [0, 1, 3], true);
+        const perChannel = (stat) => tf.reshape(tf.tile(stat, [1, 1, 1, perGroup]), [channels]);
+        return [perChannel(stats.mean), perChannel(stats.variance)];
+      });
+      return tf.batchNorm(x, mean, variance, shift, scale, EPSILON);
     }
 
+    // Every block below runs in its own tf.tidy, which frees what the block
+    // made on the way as soon as it returns. One tidy around the whole pass
+    // would hold every intermediate until the end: about 1.2 GB for V2 at
+    // 512x288, which a phone does not give a page.
     function convBlock(x, name) {
-      const y = tf.conv2d(x, weights[`${name}.conv.weight`], 1, "same");
-      return tf.relu(groupNorm(y, weights[`${name}.norm.weight`], weights[`${name}.norm.bias`]));
+      return tf.tidy(() => {
+        const y = tf.conv2d(x, weights[`${name}.conv.weight`], 1, "same");
+        return tf.relu(groupNorm(y, weights[`${name}.norm.weight`], weights[`${name}.norm.bias`]));
+      });
     }
 
     function down(x, name) {
-      const skip = convBlock(convBlock(x, `${name}.conv1`), `${name}.conv2`);
-      return [tf.maxPool(skip, 2, 2, "valid"), skip];
+      return tf.tidy(() => {
+        const skip = convBlock(convBlock(x, `${name}.conv1`), `${name}.conv2`);
+        return [tf.maxPool(skip, 2, 2, "valid"), skip];
+      });
     }
 
     // Upsample(scale_factor=2, mode="bilinear", align_corners=False), which
     // for the even sizes used here is a resize to the skip's size.
     function up(x, skip, name) {
-      const size = [skip.shape[1], skip.shape[2]];
-      const raised = tf.image.resizeBilinear(x, size, false, true);
-      const joined = tf.concat([raised, skip], 3);
-      return convBlock(convBlock(joined, `${name}.conv1`), `${name}.conv2`);
+      return tf.tidy(() => {
+        const size = [skip.shape[1], skip.shape[2]];
+        const joined = tf.tidy(() => tf.concat([tf.image.resizeBilinear(x, size, false, true), skip], 3));
+        const first = convBlock(joined, `${name}.conv1`);
+        tf.dispose(joined); // the widest tensor of the pass
+        return convBlock(first, `${name}.conv2`);
+      });
     }
 
     // Heatmaps in [0, 1] for `frames`, a (1, row, column, 9) tensor.

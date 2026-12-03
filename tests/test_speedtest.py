@@ -47,15 +47,10 @@ class TestBaseChannels:
         narrow = UNetBackbone(base_channels=32).state_dict()
         assert wide.keys() == narrow.keys()
         for name, tensor in narrow.items():
-            expected = list(wide[name].shape)
-            if name == "head.weight":
-                expected[1] //= 2  # 3 heatmaps from half the channels
-            elif name == "head.bias":
-                pass
-            elif name == "down1.conv1.conv.weight":
-                expected[0] //= 2  # half the channels from 9 input channels
-            else:
-                expected = [side // 2 if side > 3 else side for side in expected]
+            # Every channel count halves; kernel sides and the 3 heatmaps stay.
+            expected = [side // 2 if side > 3 else side for side in wide[name].shape]
+            if name == "down1.conv1.conv.weight":
+                expected[1] = 9  # the input still has 9 channels
             assert list(tensor.shape) == expected, name
 
     def test_narrower_model_runs(self):
@@ -202,7 +197,8 @@ class TestWritePack:
         assert {path.name for path in out.iterdir()} == named
 
     def test_default_variants_are_v2_and_two_narrower(self):
-        assert pack.VARIANTS == {"w16": 16, "w32": 32, "v2": 64}
+        # In this order: the page runs them as listed and must start small.
+        assert list(pack.VARIANTS.items()) == [("w16", 16), ("w32", 32), ("v2", 64)]
         assert (pack.HEIGHT, pack.WIDTH, pack.IN_CHANNELS) == (288, 512, 9)
         # A published page takes binary files of at most 15 MB.
         assert pack.CHUNK_BYTES <= 15 * 1000 * 1000
@@ -252,8 +248,7 @@ def js_results(
         heatmaps = model(torch.from_numpy(pack.fixed_input(HEIGHT, WIDTH, 9)))[0]
 
     def kernel_sample(name: str, row: int, column: int, source: int, target: int):
-        _, in_channels, _, columns = state[name].shape
-        out_channels = state[name].shape[0]
+        out_channels, in_channels, _, columns = state[name].shape
         index = (
             (row * columns + column) * in_channels + source
         ) * out_channels + target

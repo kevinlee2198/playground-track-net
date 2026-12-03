@@ -136,9 +136,10 @@ def write_pack(
         model = random_model(base_channels, seed)
         tensors, data = pack_tensors(model)
         files = []
-        for start in range(0, len(data), chunk_bytes):
-            files.append(f"{name}-{len(files)}.bin")
-            (out_dir / files[-1]).write_bytes(data[start : start + chunk_bytes])
+        for index, start in enumerate(range(0, len(data), chunk_bytes)):
+            file_name = f"{name}-{index}.bin"
+            (out_dir / file_name).write_bytes(data[start : start + chunk_bytes])
+            files.append(file_name)
         manifest["variants"].append(
             {
                 "name": name,

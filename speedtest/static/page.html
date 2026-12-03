@@ -162,7 +162,7 @@
         </tbody>
       </table>
     </div>
-    <p class="note">ms is the time for one pass of the network: the middle one of up to 40 passes, each including reading the heatmaps back from the graphics chip. A live overlay at 30 frames a second needs 33 ms or less. GMACs is the network's cost: billions of multiply-adds per pass.</p>
+    <p class="note">ms is the time for one pass of the network: the middle one of up to 40 passes, each including reading the heatmaps back from the graphics chip. A live overlay at 30 frames a second needs 33 ms or less. GMACs is the network's cost: billions of multiply-adds per pass. The networks run on WebGPU; WebGL, which is slower, is tried only if WebGPU does not work.</p>
   </section>
 
   <section id="sustain" hidden>
