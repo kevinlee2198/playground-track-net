@@ -18,7 +18,7 @@ const FRAME_BUDGET_MS = 1000 / 30; // a live overlay at 30 frames a second
 const TIMING = { minRuns: 3, maxRuns: 40, budgetMs: 6000 };
 const RUN_TIMEOUT_MS = 120000;
 const START_TIMEOUT_MS = 30000; // for a backend to start
-const SAVE_WAIT_MS = 5000; // for a result to be saved before the next network
+const SAVE_TIMEOUT_MS = 10000; // for the store to take one record
 // Once a network takes longer than this on a backend, the wider ones are not
 // tried there: they would take minutes and say nothing new.
 const SKIP_WIDER_MS = 1000;
@@ -110,7 +110,9 @@ function getStore() {
 }
 
 // One write at a time. Returns a promise that settles when this record has
-// been written or has failed; it never rejects.
+// been written or has failed; it never rejects. A write the store does not
+// answer within SAVE_TIMEOUT_MS counts as failed, so one lost answer neither
+// holds up the records behind it nor leaves the page saying all was saved.
 let saving = Promise.resolve();
 function save(collection, id, data) {
   // Through JSON, so the record holds nothing the store refuses (NaN, undefined).
@@ -122,7 +124,7 @@ function save(collection, id, data) {
     .then(async () => {
       const db = await getStore();
       if (!db) throw new Error("this page has no store");
-      await db.collection(collection).doc(id).set(record);
+      await withTimeout(db.collection(collection).doc(id).set(record), SAVE_TIMEOUT_MS, "saving");
       state.saved += 1;
     })
     .catch(() => {
@@ -266,9 +268,9 @@ async function runOnce(model, input) {
 // Build `variant` on `backend`, hand it and the fixed input to `use`, and
 // release the backend afterwards, which frees both.
 async function withModel(backend, variant, use) {
-  const tensors = await loadTensors(variant);
-  await selectBackend(backend);
   try {
+    const tensors = await loadTensors(variant);
+    await selectBackend(backend);
     const { height, width, channels } = state.manifest.input;
     const model = TrackNetJs.build(tf, tensors);
     const input = tf.tensor4d(PackMath.fixedInput(height, width, channels), [1, height, width, channels]);
@@ -321,7 +323,8 @@ async function runAll() {
   el("rows").replaceChildren();
   el("sustain").hidden = true;
   drawDevice();
-  save("sessions", state.session, describeDevice());
+  // Every record has an id of its own, so no document is ever written twice.
+  save("sessions", `${state.session}-${state.run}`, { run: state.run, ...describeDevice() });
   for (const backend of BACKENDS) {
     try {
       await selectBackend(backend);
@@ -383,8 +386,7 @@ function checkCell(maxError) {
   return cell(`wrong: off by up to ${maxError.toFixed(2)}`, "bad");
 }
 
-// Show the row and save it. Resolves once it is saved, or after SAVE_WAIT_MS
-// if the store is slow: the test does not wait on it for longer.
+// Show the row and save it. Resolves once the save has succeeded or failed.
 function addRow(row) {
   state.rows.push(row);
   const saved = save("runs", `${state.session}-${state.run}-${row.backend}-${row.variant || "start"}`, {
@@ -408,14 +410,14 @@ function addRow(row) {
     const fits = rightOutput(row) && row.median <= FRAME_BUDGET_MS;
     tr.append(
       cell(formatMs(row.median), "number"),
-      cell((1000 / row.median).toFixed(1), `number ${fits ? "good" : ""}`),
+      cell((1000 / row.median).toFixed(1), fits ? "number good" : "number"),
       checkCell(row.maxError),
     );
   }
   const empty = el("rows").querySelector(".empty");
   if (empty) empty.remove();
   el("rows").append(tr);
-  return Promise.race([saved, new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS))]);
+  return saved;
 }
 
 // ---- The three-minute run --------------------------------------------------
@@ -500,14 +502,14 @@ async function runSustained() {
   });
   if (error) throw new Error(error);
   const last = summary[summary.length - 1];
+  const outcome =
+    summary.length > 1
+      ? `Done: ${formatMs(summary[0].median)} ms per frame at the start, ${formatMs(last.median)} ms at the end.`
+      : "Done.";
   const dropped = hiddenPasses
     ? ` ${hiddenPasses} passes were left out because the page was hidden: the device cooled meanwhile.`
     : "";
-  setStatus(
-    (summary.length > 1
-      ? `Done: ${formatMs(summary[0].median)} ms per frame at the start, ${formatMs(last.median)} ms at the end.`
-      : "Done.") + dropped,
-  );
+  setStatus(outcome + dropped);
 }
 
 // ---- Controls --------------------------------------------------------------

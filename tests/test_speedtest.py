@@ -1,5 +1,6 @@
 """The browser speed test: weight packs (speedtest/pack.py) and, through Node,
-the page's pure functions and the shape of its network (speedtest/static/)."""
+the page's pure functions, its network's numbers against PyTorch's, and its
+script in a stubbed browser (speedtest/static/)."""
 
 import json
 import shutil
@@ -16,6 +17,7 @@ from speedtest import pack
 REPO = Path(__file__).resolve().parents[1]
 STATIC = REPO / "speedtest" / "static"
 JS_TESTS = REPO / "tests" / "js" / "speedtest_test.js"
+PAGE_TESTS = REPO / "tests" / "js" / "speedtest_page_test.js"
 
 # Small enough to be quick, and the height and width differ and are not
 # multiples of the reference stride's double, so a swapped axis shows.
@@ -26,7 +28,7 @@ SMALL = {"t8": 8, "t16": 16}
 @pytest.fixture(scope="module")
 def small_pack(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict]:
     out = tmp_path_factory.mktemp("pack")
-    # 100,000 bytes cuts t8 (about 160 KB) in two and t16 in seven.
+    # 100,000 bytes cuts t8 (about 640 KB) in seven and t16 in 26.
     manifest = pack.write_pack(
         out, variants=SMALL, height=HEIGHT, width=WIDTH, chunk_bytes=100_000
     )
@@ -292,9 +294,30 @@ def js_results(
     return json.loads(done.stdout)
 
 
+def failures(results: dict) -> str:
+    return "\n\n".join(f"{f['name']}:\n{f['message']}" for f in results["failed"])
+
+
 def test_page_javascript(js_results: dict):
-    assert js_results["failed"] == []
-    assert len(js_results["passed"]) >= 10
+    """tests/js/speedtest_test.js: pack_math.js, and model.js run on a stand-in
+    for TensorFlow.js that computes, against PyTorch's output."""
+    assert not js_results["failed"], failures(js_results)
+    assert len(js_results["passed"]) >= 12
+
+
+def test_page_script_in_a_stubbed_browser(node: str):
+    """tests/js/speedtest_page_test.js: bench.js with a fake clock, DOM,
+    TensorFlow.js, network and store (see its cases for what each checks)."""
+    done = subprocess.run(
+        [node, str(PAGE_TESTS), str(STATIC)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    results = json.loads(done.stdout)
+    assert not results["failed"], failures(results)
+    assert len(results["passed"]) >= 34
 
 
 def test_page_loads_its_scripts_in_order_with_pinned_libraries():

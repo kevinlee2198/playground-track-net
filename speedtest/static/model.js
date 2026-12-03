@@ -32,9 +32,9 @@ const TrackNetJs = (function () {
     }
 
     // Every block below runs in its own tf.tidy, which frees what the block
-    // made on the way as soon as it returns. One tidy around the whole pass
-    // would hold every intermediate until the end: about 1.2 GB for V2 at
-    // 512x288, which a phone does not give a page.
+    // made on the way as soon as it returns. With forward's tidy the only one,
+    // the pass would hold every intermediate until the end: about 1.2 GB for
+    // V2 at 512x288, which a phone does not give a page.
     function convBlock(x, name) {
       return tf.tidy(() => {
         const y = tf.conv2d(x, weights[`${name}.conv.weight`], 1, "same");

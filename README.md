@@ -100,8 +100,9 @@ playground-track-net/
     test_hooks.py       # Guard hooks in .claude/hooks/: held-out paths, --final, memory cap (237 tests)
     test_labeling.py    # Labelling tool: frame preparation, label CSV, HTTP API, main.py label, the page's script via Node (140 tests)
     js/label_page_test.js # The page's script in a stubbed browser with a fake clock (run by test_labeling.py)
-    test_speedtest.py   # Browser speed test: backbone width, weight packs, the page's functions and network shape via Node (20 tests)
-    js/speedtest_test.js # The page's pure functions and the shape of its network (run by test_speedtest.py)
+    test_speedtest.py   # Browser speed test: backbone width, weight packs, the page's network and script via Node (21 tests)
+    js/speedtest_test.js # The page's pure functions, and its network computed in plain JS against PyTorch's output (run by test_speedtest.py)
+    js/speedtest_page_test.js # The page's script in a stubbed browser with a fake clock (run by test_speedtest.py)
   docs/
     data-sources.md     # Dataset links, licences, verification log
     2026-11-15-pre-training-review.md        # Data, literature and code-readiness review
@@ -128,10 +129,10 @@ playground-track-net/
 | CLI (`train` / `evaluate` / `check-data` / `extract-frames` / `infer` subcommands) | Done | 77 in `test_pipeline.py` |
 | Guards (test split behind `--final`; Claude Code hooks for held-out paths and the memory cap) | Done | 34 in `test_held_out.py`, 237 in `test_hooks.py` |
 | Hand-labelling tool (`main.py label`, local web page) | Done; tried on one real 1080p clip (59 frames labelled) | 140 in `test_labeling.py`, one of which runs 48 cases of the page's script in Node against a stubbed browser (no real browser) |
-| Browser speed test (`speedtest/`: weight packs, a TensorFlow.js page) | Done; run on this laptop's GPU only, no phone yet | 20 in `test_speedtest.py` |
+| Browser speed test (`speedtest/`: weight packs, a TensorFlow.js page) | Done; run on this laptop's GPU only, no phone yet | 21 in `test_speedtest.py` |
 | Full training run + published weights | Baseline trained and scored on validation ([results](docs/2026-11-16-training-results.md)); no weights published | — |
 
-**Total: 866 tests (about 100 s serially, fully synthetic).** "Done" above means implemented and tested. The tests use synthetic frames only, including a miniature tennis dataset with 1280x720 frames and the real `Label.csv` header, and a miniature badminton dataset of tiny mp4 rally videos written by the tests; `test_pipeline.py` trains, evaluates and runs inference with the real TrackNet at 128x72. They pass on CPU; on a machine with CUDA the Trainer picks the GPU, so the Trainer and pipeline tests run there.
+**Total: 887 tests (about 110 s serially, fully synthetic).** "Done" above means implemented and tested. The tests use synthetic frames only, including a miniature tennis dataset with 1280x720 frames and the real `Label.csv` header, and a miniature badminton dataset of tiny mp4 rally videos written by the tests; `test_pipeline.py` trains, evaluates and runs inference with the real TrackNet at 128x72. They pass on CPU; on a machine with CUDA the Trainer picks the GPU, so the Trainer and pipeline tests run there.
 
 ## Known Issues
 
@@ -327,7 +328,7 @@ The page never shows a model's prediction. These labels are evaluation data for 
 
 ### Browser speed test
 
-How fast the V2 network runs on a phone's graphics chip inside the browser, without building an app. `speedtest/static/` is a page that rebuilds the U-Net in TensorFlow.js (4.22.0, loaded from jsDelivr) and times one pass on three 512x288 frames, on WebGPU and then WebGL, for V2 (101 GMACs) and for the same network at half and quarter width (26 and 6.5 GMACs), which have never been trained and are there to show how the time falls with the cost.
+How fast the V2 network runs on a phone's graphics chip inside the browser, without building an app. `speedtest/static/` is a page that rebuilds the U-Net in TensorFlow.js (4.22.0, loaded from jsDelivr) and times one pass on three 512x288 frames, on WebGPU (on WebGL only if WebGPU does not work), for V2 (101 GMACs) and for the same network at half and quarter width (26 and 6.5 GMACs), which have never been trained and are there to show how the time falls with the cost.
 
 ```bash
 # Write the weight pack: manifest.json and the weight files, 53 MB (keep it outside the repo)
@@ -338,7 +339,7 @@ The weights are random, since speed does not depend on their values, so no train
 
 Serve `page.html` with `pack_math.js`, `model.js`, `bench.js` and the pack's files beside it, over HTTPS (browsers offer WebGPU only there and on localhost). The page has no `<html>` or `<body>` of its own: it is written to be published as a Claude artifact, which adds them, and there it saves every result to the artifact's store. Anywhere else the results are in the table and in the page's `speedtest:record` events.
 
-On this laptop (RTX 3070, Edge 158) V2 takes about 80 ms a pass on WebGPU (78 and 87 ms in two runs), half width about 30 ms and quarter width about 17 ms; on WebGL, 2.0 to 2.5 s, about 180 ms and 78 ms. Every output matched PyTorch to 2e-6. Once a network takes over a second on a backend, the page does not try the wider ones there. No phone has been measured yet. The numbers are for this page's runtime: a native app on the phone's neural processor would not be bound by them.
+On this laptop (RTX 3070, Edge 158) V2 takes about 80 ms a pass on WebGPU (76 to 87 ms over four runs), half width about 30 ms and quarter width about 15 ms; on WebGL, measured before it became a fallback, 2.0 to 2.5 s, about 170 ms and 60 to 80 ms. Every output matched PyTorch to 2e-6. Once a network fails, gives the wrong output or takes over a second, the page does not try the wider ones on that backend. A pass during which the page was hidden or the screen locked is left out of the timings. The page gives its graphics memory back after every network; even so TensorFlow.js held 1.1 GB of it for V2 on WebGPU here (0.5 GB at half width, 0.3 GB at quarter width), which a phone may refuse. No phone has been measured yet. The numbers are for this page's runtime: a native app on the phone's neural processor would not be bound by them.
 
 ## Dependencies
 
