@@ -16,6 +16,13 @@ const TrackNetJs = (function () {
       weights[name] = tf.tensor(values, shape);
     }
 
+    // TensorFlow.js takes a missing scale or shift to mean "none" and computes
+    // on, so a name the pack lacks has to be refused here.
+    function weight(name) {
+      if (!(name in weights)) throw new Error(`the weights have no ${name}`);
+      return weights[name];
+    }
+
     // GroupNorm of a batch of one: each group's mean and variance over its
     // channels and every pixel (the biased variance, as PyTorch), repeated
     // for each channel of the group, then one normalising pass.
@@ -37,8 +44,8 @@ const TrackNetJs = (function () {
     // V2 at 512x288, which a phone does not give a page.
     function convBlock(x, name) {
       return tf.tidy(() => {
-        const y = tf.conv2d(x, weights[`${name}.conv.weight`], 1, "same");
-        return tf.relu(groupNorm(y, weights[`${name}.norm.weight`], weights[`${name}.norm.bias`]));
+        const y = tf.conv2d(x, weight(`${name}.conv.weight`), 1, "same");
+        return tf.relu(groupNorm(y, weight(`${name}.norm.weight`), weight(`${name}.norm.bias`)));
       });
     }
 
@@ -72,10 +79,7 @@ const TrackNetJs = (function () {
         x = up(x, skip3, "up1");
         x = up(x, skip2, "up2");
         x = up(x, skip1, "up3");
-        const logits = tf.add(
-          tf.conv2d(x, weights["head.weight"], 1, "same"),
-          weights["head.bias"],
-        );
+        const logits = tf.add(tf.conv2d(x, weight("head.weight"), 1, "same"), weight("head.bias"));
         return tf.sigmoid(logits);
       });
     }

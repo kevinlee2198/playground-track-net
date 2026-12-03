@@ -19,6 +19,10 @@ const TIMING = { minRuns: 3, maxRuns: 40, budgetMs: 6000 };
 const RUN_TIMEOUT_MS = 120000;
 const START_TIMEOUT_MS = 30000; // for a backend to start
 const SAVE_TIMEOUT_MS = 10000; // for the store to take one record
+const SAVE_RETRY_MS = 1000; // before the one more try the store asks for after a refusal
+const DOWNLOAD_TIMEOUT_MS = 120000; // for one file of the pack
+const MAX_GPU_ERRORS_KEPT = 10; // a record has a size limit; the count is kept in full
+const HIDDEN_MESSAGE = "the page was hidden or the screen locked: keep it open and in front";
 // Once a network takes longer than this on a backend, the wider ones are not
 // tried there: they would take minutes and say nothing new.
 const SKIP_WIDER_MS = 1000;
@@ -47,7 +51,11 @@ const state = {
   hides: 0, // times the page became hidden
   awake: null, // whether the browser agreed to keep the screen on
   chip: null, // the graphics chip, as the backend in use names it
-  gpuErrors: [], // errors the graphics chip reported outside any call
+  lock: null, // the screen wake lock, while a test runs
+  // Errors the graphics chip reported outside any call, for the network being
+  // timed: the first MAX_GPU_ERRORS_KEPT of them, and how many there were.
+  gpuErrors: [],
+  gpuErrorCount: 0,
 };
 
 function message(error) {
@@ -84,12 +92,18 @@ function variantOf(row) {
   return state.manifest.variants.find((variant) => variant.name === row.variant);
 }
 
+// Rejects with an error marked `timedOut` if `promise` has not settled in time.
 function withTimeout(promise, ms, what) {
   let timer;
   const late = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what}: nothing after ${ms / 1000} s`)), ms);
+    const error = new Error(`${what}: nothing after ${ms / 1000} s`);
+    timer = setTimeout(() => reject(Object.assign(error, { timedOut: true })), ms);
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // ---- Saving ----------------------------------------------------------------
@@ -124,7 +138,17 @@ function save(collection, id, data) {
     .then(async () => {
       const db = await getStore();
       if (!db) throw new Error("this page has no store");
-      await withTimeout(db.collection(collection).doc(id).set(record), SAVE_TIMEOUT_MS, "saving");
+      const write = () =>
+        withTimeout(db.collection(collection).doc(id).set(record), SAVE_TIMEOUT_MS, "saving");
+      try {
+        await write();
+      } catch (error) {
+        // One more try after a refusal, as the store asks. Not after a
+        // timeout: that write may still land, and two must not overlap.
+        if (error?.timedOut) throw error;
+        await pause(SAVE_RETRY_MS);
+        await write();
+      }
       state.saved += 1;
     })
     .catch(() => {
@@ -147,7 +171,30 @@ function drawSaved() {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) state.hides += 1;
+  else if (state.busy) keepAwake(); // the browser drops the lock when the page is hidden
 });
+
+function whenVisible() {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+  });
+}
+
+function clearGpuErrors() {
+  state.gpuErrors = [];
+  state.gpuErrorCount = 0;
+}
+
+function noteGpuError(text) {
+  state.gpuErrorCount += 1;
+  if (state.gpuErrors.length < MAX_GPU_ERRORS_KEPT) state.gpuErrors.push(text);
+}
 
 function describeDevice() {
   return {
@@ -199,11 +246,23 @@ async function fetchOk(url) {
   return response;
 }
 
+// The whole of `url`, as `read` takes it from the response. A phone's
+// connection drops and stalls, so a failure or DOWNLOAD_TIMEOUT_MS without an
+// answer gets one more try.
+async function download(url, read) {
+  const get = () => withTimeout(fetchOk(url).then(read), DOWNLOAD_TIMEOUT_MS, url);
+  try {
+    return await get();
+  } catch {
+    return await get();
+  }
+}
+
 async function loadTensors(variant) {
   if (!state.weights[variant.name]) {
     setStatus(`Downloading the weights for ${variantLabel(variant)} (${Math.round(variant.bytes / 1e6)} MB)`);
     const chunks = [];
-    for (const file of variant.files) chunks.push(await (await fetchOk(file)).arrayBuffer());
+    for (const file of variant.files) chunks.push(await download(file, (response) => response.arrayBuffer()));
     const joined = PackMath.joinChunks(chunks);
     if (joined.byteLength !== variant.bytes) {
       throw new Error(
@@ -216,36 +275,59 @@ async function loadTensors(variant) {
 }
 
 async function selectBackend(backend) {
-  if (tf.getBackend() === backend.name) return;
-  let started;
+  // TensorFlow.js names a backend as the one in use before it has started
+  // it, so the name alone does not say that one is running.
+  if (tf.getBackend() === backend.name && tf.engine().backendInstance) return;
   try {
-    started = await withTimeout(tf.setBackend(backend.name), START_TIMEOUT_MS, `starting ${backend.label}`);
+    let started;
+    try {
+      started = await withTimeout(tf.setBackend(backend.name), START_TIMEOUT_MS, `starting ${backend.label}`);
+    } catch (error) {
+      throw new Error(`${backend.label} did not start: ${message(error)}`);
+    }
+    if (!started) throw new Error(`${backend.label} is not available in this browser`);
   } catch (error) {
-    throw new Error(`${backend.label} did not start: ${message(error)}`);
+    // A start that failed or is still pending makes TensorFlow.js refuse
+    // every later call, on any backend, until the engine is reset.
+    releaseBackend();
+    throw error;
   }
-  if (!started) throw new Error(`${backend.label} is not available in this browser`);
   const facts = backendFacts(backend);
   if (facts.gpu) state.chip = facts.gpu;
   drawDevice();
-  // WebGPU reports running out of memory and invalid commands here, not from
-  // the call that caused them.
-  const device = tf.backend().device;
-  if (device && device.addEventListener) {
+  watchDevice();
+}
+
+// WebGPU reports running out of memory, invalid commands and a lost device
+// on the device, not from the call that caused them.
+function watchDevice() {
+  try {
+    const device = tf.backend().device;
+    if (!device) return;
     device.addEventListener("uncapturederror", (event) => {
-      state.gpuErrors.push(event.error ? event.error.message : "unknown error");
+      noteGpuError(event.error ? event.error.message : "unknown error");
     });
+    if (device.lost) {
+      device.lost.then((info) => {
+        if (info.reason !== "destroyed") noteGpuError(`device lost: ${info.message}`);
+      });
+    }
+  } catch {
+    // An internal of TensorFlow.js that is not where it was: the rows go without.
   }
 }
 
-// Drop the backend in use with everything it holds on the graphics chip.
+// Drop every backend started, with everything it holds on the graphics chip.
 // TensorFlow.js keeps the buffers of freed tensors for reuse and never gives
 // them back, so without this the memory of every network tried would add up,
 // and a phone ends a page that holds too much.
 function releaseBackend() {
-  if (!tf.getBackend()) return;
-  const device = tf.backend().device;
-  tf.engine().reset();
-  if (device && device.destroy) device.destroy();
+  const engine = tf.engine();
+  const devices = Object.values(engine.registry || {})
+    .map((backend) => backend && backend.device)
+    .filter(Boolean);
+  engine.reset();
+  for (const device of devices) device.destroy();
 }
 
 // One pass: the network, then the heatmaps read back from the graphics chip,
@@ -282,10 +364,12 @@ async function withModel(backend, variant, use) {
 
 async function measure(backend, variant, model, input) {
   const { height, width } = state.manifest.input;
+  const check = (pass) =>
+    PackMath.referenceError(
+      pass.data, height, width, HEATMAPS, state.manifest.reference_stride, variant.reference,
+    );
   const first = await runOnce(model, input);
-  const error = PackMath.referenceError(
-    first.data, height, width, HEATMAPS, state.manifest.reference_stride, variant.reference,
-  );
+  let last = first;
   const times = [];
   let hiddenPasses = 0;
   const started = performance.now();
@@ -296,28 +380,64 @@ async function measure(backend, variant, model, input) {
     const pass = await runOnce(model, input);
     if (!pass.hidden) {
       times.push(pass.ms);
+      last = pass;
     } else if (++hiddenPasses > MAX_HIDDEN_PASSES) {
-      throw new Error("the page was hidden or the screen locked: keep it open and in front");
+      throw new Error(HIDDEN_MESSAGE);
     }
   }
+  // The last pass is checked as well as the first: a chip that has run out
+  // of memory part of the way can skip work, which is fast and wrong.
+  const firstError = check(first);
   return {
     ...backendFacts(backend),
     firstMs: first.ms,
     ...PackMath.summarize(times),
     hiddenPasses,
-    maxError: error.max,
-    meanError: error.mean,
+    maxError: Math.max(firstError.max, check(last).max), // NaN if either is
+    meanError: firstError.mean,
     memory: tf.memory(),
   };
 }
 
-// The output is PyTorch's, to within what half precision costs. False for NaN.
+// Time `variant` on `backend`. A failure while the page was out of sight
+// says nothing about the device (the browser suspends the graphics chip and
+// fires every timer late), so the network is run once more when the page is
+// back. An error marked `interruption` is one the backend is not to blame for.
+async function timeNetwork(backend, variant) {
+  try {
+    await loadTensors(variant);
+  } catch (error) {
+    throw Object.assign(new Error(message(error)), { interruption: "download" });
+  }
+  for (let retried = false; ; retried = true) {
+    await whenVisible();
+    const hides = state.hides;
+    clearGpuErrors();
+    try {
+      return await withModel(backend, variant, (model, input) => measure(backend, variant, model, input));
+    } catch (error) {
+      if (state.hides === hides) throw error;
+      if (retried) throw Object.assign(new Error(HIDDEN_MESSAGE), { interruption: "hidden" });
+      setStatus("Paused: bring this page back to the front to go on.");
+      await whenVisible();
+      setStatus(`${backend.label}: timing ${variantLabel(variant)} again`);
+    }
+  }
+}
+
+// The output is PyTorch's, to within what half precision costs, and the
+// graphics chip reported no error while making it. False for NaN.
 function rightOutput(row) {
-  return row.maxError <= CLOSE;
+  return row.maxError <= CLOSE && !row.gpuErrorCount;
+}
+
+// A row with a timing that can be believed.
+function usable(row) {
+  return !row.error && !row.skipped && rightOutput(row);
 }
 
 async function runAll() {
-  if (!state.manifest) state.manifest = await (await fetchOk("manifest.json")).json();
+  if (!state.manifest) state.manifest = await download("manifest.json", (response) => response.json());
   state.run += 1;
   state.rows = [];
   el("rows").replaceChildren();
@@ -345,28 +465,43 @@ async function runAll() {
         continue;
       }
       setStatus(`${backend.label}: timing ${variantLabel(variant)}`);
-      state.gpuErrors = [];
+      // Saved before the network runs: if the browser ends the page during
+      // it, an attempt without a result says which network that was.
+      await save("attempts", `${state.session}-${state.run}-${backend.name}-${variant.name}`, {
+        run: state.run,
+        backend: backend.name,
+        variant: variant.name,
+      });
       try {
-        Object.assign(
-          row,
-          await withModel(backend, variant, (model, input) => measure(backend, variant, model, input)),
-        );
-        if (!rightOutput(row)) {
-          stop = `not run: ${variantName(variant)} gave the wrong output`;
-        } else if (row.median > SKIP_WIDER_MS) {
-          stop = `not run: ${variantName(variant)} already took ${formatMs(row.median)} ms`;
-        }
+        Object.assign(row, await timeNetwork(backend, variant));
       } catch (error) {
         row.error = message(error);
-        stop = `not run: ${variantName(variant)} failed`;
+        if (error?.interruption) row.interruption = error.interruption;
       }
-      if (state.gpuErrors.length) row.gpuErrors = state.gpuErrors;
+      if (state.gpuErrorCount) {
+        Object.assign(row, { gpuErrors: state.gpuErrors, gpuErrorCount: state.gpuErrorCount });
+      }
+      const name = variantName(variant);
+      if (row.error) {
+        if (!row.interruption) stop = `not run: ${name} failed`;
+      } else if (row.gpuErrorCount) {
+        stop = `not run: ${name} had graphics errors`;
+      } else if (!rightOutput(row)) {
+        stop = `not run: ${name} gave the wrong output`;
+      } else if (row.median > SKIP_WIDER_MS) {
+        stop = `not run: ${name} already took ${formatMs(row.median)} ms`;
+      }
       await addRow(row);
     }
-    // A later backend is a fallback: it adds nothing once one has worked, and
-    // WebGL holds several times the memory, which a phone may not give.
-    if (timedRows().length) break;
+    // A later backend is a fallback for one that does not work. It is not
+    // tried once this one has timed a network (it would add nothing, and
+    // WebGL holds several times the memory), nor when a network here was
+    // stopped by a hidden page or a failed download, which says nothing
+    // against this backend.
+    if (state.rows.some((row) => row.interruption || usable(row))) break;
   }
+  // The backend started above, if no network got as far as using it.
+  if (tf.engine().backendInstance) releaseBackend();
   setStatus("Done.");
   offerSustained();
 }
@@ -380,7 +515,8 @@ function cell(text, className) {
   return td;
 }
 
-function checkCell(maxError) {
+function checkCell({ maxError, gpuErrors, gpuErrorCount }) {
+  if (gpuErrorCount) return cell(`graphics errors (${gpuErrorCount}): ${gpuErrors[0]}`, "bad");
   if (maxError <= MATCHES) return cell("matches PyTorch", "good");
   if (maxError <= CLOSE) return cell(`close: off by up to ${maxError.toFixed(3)}`, "warn");
   return cell(`wrong: off by up to ${maxError.toFixed(2)}`, "bad");
@@ -411,7 +547,7 @@ function addRow(row) {
     tr.append(
       cell(formatMs(row.median), "number"),
       cell((1000 / row.median).toFixed(1), fits ? "number good" : "number"),
-      checkCell(row.maxError),
+      checkCell(row),
     );
   }
   const empty = el("rows").querySelector(".empty");
@@ -423,7 +559,7 @@ function addRow(row) {
 // ---- The three-minute run --------------------------------------------------
 
 function timedRows() {
-  return state.rows.filter((row) => !row.error && !row.skipped && rightOutput(row));
+  return state.rows.filter(usable);
 }
 
 // Offer every row that ran and gave the right output, starting on the largest
@@ -456,7 +592,7 @@ async function runSustained() {
   let hiddenPasses = 0;
   let error = null;
   state.sustains += 1;
-  state.gpuErrors = [];
+  clearGpuErrors();
   el("sustain-rows").replaceChildren();
   el("sustain-stop").hidden = false;
   try {
@@ -497,6 +633,7 @@ async function runSustained() {
     screenKeptOn: state.awake,
     hiddenPasses,
     gpuErrors: state.gpuErrors,
+    gpuErrorCount: state.gpuErrorCount,
     error,
     buckets: summary,
   });
@@ -514,12 +651,21 @@ async function runSustained() {
 
 // ---- Controls --------------------------------------------------------------
 
+// Ask the browser to keep the screen on. Asked again each time the page
+// comes back to the front during a test, since hiding it drops the lock.
 async function keepAwake() {
+  let lock = null;
   try {
-    return await navigator.wakeLock.request("screen");
+    lock = await navigator.wakeLock.request("screen");
   } catch {
-    return null; // not offered or refused: the test still runs
+    // Not offered or refused: the test still runs.
   }
+  if (lock && !state.busy) {
+    lock.release().catch(() => {}); // the test ended while the browser was answering
+    return;
+  }
+  state.lock = lock;
+  state.awake = Boolean(lock);
 }
 
 function setBusy(busy) {
@@ -533,8 +679,7 @@ async function guarded(task) {
   if (state.busy) return;
   setBusy(true);
   state.stop = false;
-  const lock = await keepAwake();
-  state.awake = Boolean(lock);
+  await keepAwake();
   try {
     if (typeof tf === "undefined") throw new Error("TensorFlow.js did not load");
     await task();
@@ -542,7 +687,8 @@ async function guarded(task) {
     setStatus(`Stopped: ${message(error)}`);
     save("failures", `${state.session}-${Date.now().toString(36)}`, { error: message(error) });
   } finally {
-    if (lock) lock.release().catch(() => {});
+    if (state.lock) state.lock.release().catch(() => {});
+    state.lock = null;
     setBusy(false);
   }
 }

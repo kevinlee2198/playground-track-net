@@ -317,7 +317,7 @@ def test_page_script_in_a_stubbed_browser(node: str):
     )
     results = json.loads(done.stdout)
     assert not results["failed"], failures(results)
-    assert len(results["passed"]) >= 34
+    assert len(results["passed"]) >= 48
 
 
 def test_page_loads_its_scripts_in_order_with_pinned_libraries():

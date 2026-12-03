@@ -179,17 +179,19 @@ function numericTf() {
       const map = indexMap(shape, x.shape, (coords, axis) => coords[axis] % x.shape[axis]);
       return make(Float64Array.from(map, (i) => x.values[i]), shape);
     },
+    // As in TensorFlow.js, an absent offset or scale means none: a page that
+    // passed a missing weight would compute on, not fail.
     batchNorm(x, mean, variance, offset, scale, epsilon) {
       needs(x, "norm input");
       const m = perChannel(mean, x, "norm mean");
       const v = perChannel(variance, x, "norm variance");
-      const shift = perChannel(offset, x, "norm bias");
-      const gain = perChannel(scale, x, "norm weight");
+      const shift = offset == null ? null : perChannel(offset, x, "norm bias");
+      const gain = scale == null ? null : perChannel(scale, x, "norm weight");
       const channels = x.shape[3];
       const out = new Float64Array(x.values.length);
       for (let i = 0; i < out.length; i++) {
         const c = i % channels;
-        out[i] = ((x.values[i] - m[c]) / Math.sqrt(v[c] + epsilon)) * gain[c] + shift[c];
+        out[i] = ((x.values[i] - m[c]) / Math.sqrt(v[c] + epsilon)) * (gain ? gain[c] : 1) + (shift ? shift[c] : 0);
       }
       return make(out, x.shape);
     },
@@ -452,14 +454,18 @@ const tests = {
     assert.ok(peak <= bound, `${peak} float values live at once, more than ${bound}`);
   },
 
-  "the network refuses a pack with a weight missing"() {
+  // The page's own refusal, not the stand-in's: TensorFlow.js would compute
+  // on without a norm's scale or shift.
+  "the network refuses a pack with a convolution, a norm scale or a norm shift missing"() {
     const { height, width, channels } = manifest.input;
-    const tensors = loadTensors(manifest.variants[0]);
-    delete tensors["up2.conv1.norm.bias"];
-    const tf = numericTf();
-    const model = TrackNetJs.build(tf, tensors);
-    const input = tf.tensor(PackMath.fixedInput(height, width, channels), [1, height, width, channels]);
-    assert.throws(() => model.forward(input), /norm bias is not a tensor/);
+    for (const name of ["up2.conv1.conv.weight", "down2.conv2.norm.weight", "up2.conv1.norm.bias"]) {
+      const tensors = loadTensors(manifest.variants[0]);
+      delete tensors[name];
+      const tf = numericTf();
+      const model = TrackNetJs.build(tf, tensors);
+      const input = tf.tensor(PackMath.fixedInput(height, width, channels), [1, height, width, channels]);
+      assert.throws(() => model.forward(input), new RegExp(`^Error: the weights have no ${name.replaceAll(".", "\\.")}$`), name);
+    }
   },
 };
 
