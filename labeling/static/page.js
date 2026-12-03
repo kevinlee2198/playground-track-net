@@ -7,8 +7,9 @@ const RING_RADIUS = 7;     // source pixels (the ball is ~10 px across at 1080p)
 const MIN_LOOK_MS = 250;   // a frame takes a label only after this long on screen
 const MAX_CLICK_MOVE = 2;  // CSS pixels the pointer may move between press and release
 const PRELOAD_BEHIND = 3, PRELOAD_AHEAD = 6;  // frames loaded round the current one
-const VISIBILITY_NAMES = { 0: "no ball", 1: "visible", 2: "hard to see", 3: "cannot tell" };
-const RING_COLOURS = { 1: "#3f3", 2: "#fa0" };
+// In the words of the legend and the help in index.html (test_labeling.py checks)
+const VISIBILITY_NAMES = { 0: "no ball", 1: "ball", 2: "ball, hard to see", 3: "cannot tell" };
+const RING_COLOURS = { 1: "#3f3", 2: "#fa0" };  // also .ring.ball and .ring.hard in index.html
 const KEY_NAMES = { " ": "Space", ArrowLeft: "Left", ArrowRight: "Right" };
 const TOKEN_HEADER = "X-Label-Write-Token";  // this page's write token, on every change
 const RETURN_PROBLEM = "the window has only just come back to the front: look at the frame first";
@@ -16,6 +17,7 @@ const RETURN_PROBLEM = "the window has only just come back to the front: look at
 const view = document.getElementById("view"), viewCtx = view.getContext("2d");
 const mag = document.getElementById("mag"), magCtx = mag.getContext("2d");
 const statusEl = document.getElementById("status"), helpEl = document.getElementById("help");
+const barEl = document.getElementById("bar");  // the legend and the status line, below the frame
 
 // Everything the page shows is drawn from this by draw(). Handlers change it
 // and call render(); nothing else touches the canvases or the status bar.
@@ -45,9 +47,9 @@ let painted = null;
 // True from the window's coming back to the front until draw() paints again
 let returning = false;
 // The pointer-down of the click in progress: {frame, problem, touch, clientX,
-// clientY}, the frame current then, why it could not take a label then,
-// whether it was a touch, and where; null if no left-button press began on
-// the view.
+// clientY, rect}, the frame current then, why it could not take a label then,
+// whether it was a touch, where, and the view's bounding rectangle; null if
+// no left-button press began on the view.
 let press = null;
 
 let drawPending = false;
@@ -111,7 +113,9 @@ function frameProblem(frame) {
 //   front or the tab is shown again (windowReturned), which also voids a
 //   press made before: the click that brings the window back labels nothing;
 // - a click is refused when the pointer moved more than MAX_CLICK_MOVE CSS
-//   pixels between press and release, or when it is a touch (no magnifier).
+//   pixels between press and release, when the view's place or size on the
+//   page changed between them (a resize, or the legend wrapping), or when it
+//   is a touch (no magnifier).
 
 function inputClosed() { return !state.numFrames || !!state.fatal; }
 
@@ -129,14 +133,17 @@ function labelProblem() {
 }
 
 // Why a click cannot label the current frame, or "" when it can. `down` is
-// `press` as the click ends, `up` the click event.
-function clickProblem(down, up) {
+// `press` as the click ends, `up` the click event and `rect` the view's
+// bounding rectangle then.
+function clickProblem(down, up, rect) {
   if (!down) return "the click did not start on the frame";
   if (down.touch) return "touch is not taken, as it has no magnifier: use a mouse or touchpad";
   if (down.frame !== state.current) return `the click started on frame ${down.frame}`;
   if (down.problem) return down.problem;
   if (Math.hypot(up.clientX - down.clientX, up.clientY - down.clientY) > MAX_CLICK_MOVE)
     return "the pointer moved during the click";
+  if (["left", "top", "width", "height"].some((side) => rect[side] !== down.rect[side]))
+    return "the page layout changed during the click";
   return labelProblem();
 }
 
@@ -198,11 +205,14 @@ function draw() {
   drawMagnifier(image);
 }
 
-// Sizes the view to the largest that fits above the status bar, its CSS size
-// that of its bitmap so that the image is shown pixel for pixel, and returns
-// its scale: CSS pixels per source pixel, across (x) and down (y).
+// Sizes the view to the largest that fits above the bar (the legend, which
+// wraps in a narrow window, and the status line), its CSS size that of its
+// bitmap so that the image is shown pixel for pixel, and returns its scale:
+// CSS pixels per source pixel, across (x) and down (y).
 function fitView() {
-  const bar = statusEl.offsetHeight;
+  // Rounded up, so that a fractional height (at 125% scaling, say) cannot
+  // cover the frame's last row
+  const bar = Math.ceil(barEl.getBoundingClientRect().height);
   document.documentElement.style.setProperty("--bar", bar + "px");
   const fit = Math.min(innerWidth / state.width, (innerHeight - bar) / state.height);
   const dpr = devicePixelRatio || 1;
@@ -288,7 +298,7 @@ function drawMagnifier(image) {
 function describe(label) {
   if (!label) return "unlabelled";
   const at = label.x == null ? "" : ` at (${label.x.toFixed(2)}, ${label.y.toFixed(2)})`;
-  return `${label.visibility} ${VISIBILITY_NAMES[label.visibility]}${at}`;
+  return `${VISIBILITY_NAMES[label.visibility]} (${label.visibility})${at}`;
 }
 
 function drawStatus() {
@@ -309,7 +319,6 @@ function drawStatus() {
   if (note) parts.push(note);
   if (error) parts.unshift(error);
   parts.unshift(...refused);
-  parts.push("H: help");
   statusEl.textContent = parts.join("   ·   ");
 }
 
@@ -428,7 +437,7 @@ view.addEventListener("pointerleave", () => { state.pointer = null; render(); })
 view.addEventListener("pointerdown", (e) => {
   press = e.button !== 0 ? null : {
     frame: state.current, problem: labelProblem(), touch: e.pointerType === "touch",
-    clientX: e.clientX, clientY: e.clientY,
+    clientX: e.clientX, clientY: e.clientY, rect: view.getBoundingClientRect(),
   };
 });
 view.addEventListener("click", (e) => {
@@ -441,7 +450,7 @@ view.addEventListener("click", (e) => {
   saveLabel(e.shiftKey ? 2 : 1,
     LabelMath.clickToLabel(e.clientX, rect.left, rect.width, state.width),
     LabelMath.clickToLabel(e.clientY, rect.top, rect.height, state.height),
-    clickProblem(down, e));
+    clickProblem(down, e, rect));
 });
 
 function labelKey(visibility) {  // a key that labels the frame without a position

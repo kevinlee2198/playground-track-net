@@ -5,33 +5,63 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ball labelling</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #111; color: #ddd;
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; user-select: none;
     font: 14px system-ui, sans-serif; overflow: hidden; }
-  #stage { position: absolute; inset: 0 0 var(--bar, 32px) 0; display: flex;
+  /* The frame fills what #bar (legend and status line) leaves: page.js sets --bar */
+  #stage { position: absolute; inset: 0 0 var(--bar, 60px) 0; display: flex;
     align-items: center; justify-content: center; }
   #view { display: block; cursor: crosshair; }
   #mag { position: fixed; top: 8px; right: 8px; width: 328px; height: 328px;
     border: 1px solid #888; background: #222; pointer-events: none; }
-  #status { position: fixed; left: 0; right: 0; bottom: 0; padding: 6px 10px;
-    background: #222; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Not selectable, so that a Shift+click on the frame cannot select text here */
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; background: #222; }
+  #legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 22px;
+    padding: 5px 10px 4px; border-bottom: 1px solid #3a3a3a; color: #eee; }
+  #legend > span { white-space: nowrap; }
+  #legend .keys { display: flex; flex-wrap: wrap; gap: 2px 14px; color: #aaa; font-size: 13px; }
+  kbd { font: inherit; background: #333; border: 1px solid #555; border-radius: 3px; padding: 0 4px; }
+  /* The ring drawn round a label on the frame: RING_COLOURS in page.js */
+  .ring { display: inline-block; width: 8px; height: 8px; border: 2px solid; border-radius: 50%;
+    margin: 0 3px; vertical-align: -1px; }
+  .ring.ball { border-color: #3f3; }
+  .ring.hard { border-color: #fa0; }
+  #status { padding: 6px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #status.error { background: #8b0000; color: #fff; font-weight: bold; }
   #help { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
     background: rgba(20, 20, 20, 0.95); border: 1px solid #666; padding: 12px 20px;
     max-width: 620px; line-height: 1.5; }
-  #help kbd { background: #333; border: 1px solid #555; border-radius: 3px; padding: 0 4px; }
   #help td { padding: 1px 10px 1px 0; vertical-align: top; }
 </style>
 </head>
 <body>
 <div id="stage"><canvas id="view"></canvas></div>
 <canvas id="mag" width="328" height="328" hidden></canvas>
-<div id="status">Loading…</div>
+<div id="bar">
+  <div id="legend">
+    <span><b>Click</b><span class="ring ball"></span>ball</span>
+    <span><kbd>Shift</kbd>+<b>click</b><span class="ring hard"></span>ball, hard to see (faint, partly hidden or cut off)</span>
+    <span><kbd>N</kbd> or <kbd>Space</kbd> no ball (out of the frame or not in play)</span>
+    <span><kbd>U</kbd> cannot tell (fully hidden behind a player or post; left out of scoring)</span>
+    <span class="keys">
+      <span><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> move</span>
+      <span><kbd>Backspace</kbd> clear</span>
+      <span>hold <kbd>B</kbd> previous frame</span>
+      <span><kbd>G</kbd> first unlabelled</span>
+      <span><kbd>H</kbd> help</span>
+    </span>
+  </div>
+  <div id="status">Loading…</div>
+</div>
 <div id="help" hidden>
   <table>
-    <tr><td>Click</td><td>ball here, visible (1); save and go to the next frame</td></tr>
-    <tr><td><kbd>Shift</kbd>+click</td><td>ball here but hard to see: blurred or partly hidden (2)</td></tr>
-    <tr><td><kbd>N</kbd> or <kbd>Space</kbd></td><td>no ball in the frame (0); next frame</td></tr>
-    <tr><td><kbd>U</kbd></td><td>cannot tell (3, left out when scoring); next frame</td></tr>
+    <tr><td>Click</td><td>ball (1), sharp or blurred: click its centre, or the centre of
+      the streak; save and go to the next frame</td></tr>
+    <tr><td><kbd>Shift</kbd>+click</td><td>ball, hard to see (2): faint, partly hidden or cut
+      off by the frame edge (click the visible part); next frame</td></tr>
+    <tr><td><kbd>N</kbd> or <kbd>Space</kbd></td><td>no ball (0): out of the frame or not in
+      play; next frame</td></tr>
+    <tr><td><kbd>U</kbd></td><td>cannot tell (3): fully hidden behind a player or a post, so left
+      out of scoring; next frame</td></tr>
     <tr><td><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd></td><td>previous / next frame, without labelling</td></tr>
     <tr><td><kbd>Backspace</kbd> or <kbd>Delete</kbd></td><td>clear this frame's label</td></tr>
     <tr><td><kbd>G</kbd></td><td>go to the first unlabelled frame</td></tr>
@@ -39,14 +69,14 @@
     <tr><td><kbd>T</kbd></td><td>hide or show the marks</td></tr>
     <tr><td><kbd>H</kbd> or <kbd>?</kbd></td><td>this help</td></tr>
   </table>
-  <p>Ring: this frame's label (green visible, orange hard to see). Faint dots: your
+  <p>Ring: this frame's label (green ball, orange ball hard to see). Faint dots: your
   labels on the two previous frames. The magnifier shows the area round the cursor
   8 times enlarged; the click lands where its crosshair meets.</p>
   <p>A frame takes a label only once it has been on screen for a quarter of a
   second (again after you come back to the window, so the click that brings it
   back saves nothing), and a held key labels one frame only. A click or key that
-  comes too soon, or a click in which the pointer moved, saves nothing and says
-  so in red.</p>
+  comes too soon, or a click in which the pointer or the frame moved, saves
+  nothing and says so in red.</p>
 </div>
 <script src="/label_math.js"></script>
 <script src="/page.js"></script>
