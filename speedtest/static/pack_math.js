@@ -18,6 +18,23 @@ const PackMath = (function () {
     return values;
   }
 
+  // The bytes that base64 `text` stands for, as an ArrayBuffer.
+  function decodeBase64(text) {
+    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(text).buffer; // newer browsers
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  // One weight file's bytes from its fetch `response`: the body itself, or
+  // for a file named .txt the bytes its base64 text stands for (pack.py's
+  // --base64, for a host that serves no binary files).
+  async function readChunk(name, response) {
+    if (!name.endsWith(".txt")) return response.arrayBuffer();
+    return decodeBase64((await response.text()).trim());
+  }
+
   // The weight files of one variant, joined into one buffer.
   function joinChunks(chunks) {
     const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
@@ -85,7 +102,16 @@ const PackMath = (function () {
     };
   }
 
-  return { fixedInput, joinChunks, splitTensors, referenceError, quantile, summarize };
+  return {
+    fixedInput,
+    decodeBase64,
+    readChunk,
+    joinChunks,
+    splitTensors,
+    referenceError,
+    quantile,
+    summarize,
+  };
 })();
 
 if (typeof module !== "undefined") module.exports = PackMath;

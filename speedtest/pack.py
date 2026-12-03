@@ -6,16 +6,19 @@ the page can check that it computes the same function as PyTorch) and the
 model's cost. The weights are random on purpose: speed does not depend on
 their values, and no trained model leaves this machine.
 
-    scripts/capped.sh uv run python -m speedtest.pack --out <dir>
+    scripts/capped.sh uv run python -m speedtest.pack --out <dir> [--base64]
 
 writes `<dir>/manifest.json` and the weight files it names. Layout of the
 weights: every tensor as little-endian float32, one after another in
 `tensors` order, the whole cut into files of at most `chunk_bytes`. Conv
 kernels are stored as (height, width, in, out), the layout TensorFlow.js
-takes; everything else as PyTorch has it.
+takes; everything else as PyTorch has it. The files are `<name>-<i>.bin`, or
+with `--base64` `<name>-<i>.txt` holding the same bytes as base64 text: a
+published Claude artifact serves text files but no binary ones.
 """
 
 import argparse
+import base64
 import json
 import sys
 from pathlib import Path
@@ -32,7 +35,7 @@ VARIANTS = {"w16": 16, "w32": 32, "v2": 64}
 # The reference output is the model's output at every REFERENCE_STRIDE-th
 # pixel, starting half a stride in.
 REFERENCE_STRIDE = 16
-# Under the 15 MB a published page allows per binary file.
+# As base64 text 16 MiB, half of the 32 MiB a published page allows per file.
 CHUNK_BYTES = 12 * 1024 * 1024
 
 
@@ -123,9 +126,10 @@ def write_pack(
     width: int = WIDTH,
     seed: int = 0,
     chunk_bytes: int = CHUNK_BYTES,
+    base64_text: bool = False,
 ) -> dict:
     """Write the weight files and `manifest.json` into `out_dir`; return the
-    manifest."""
+    manifest. With `base64_text` each weight file is base64 text (`.txt`)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = {
         "input": {"height": height, "width": width, "channels": IN_CHANNELS},
@@ -137,8 +141,11 @@ def write_pack(
         tensors, data = pack_tensors(model)
         files = []
         for index, start in enumerate(range(0, len(data), chunk_bytes)):
-            file_name = f"{name}-{index}.bin"
-            (out_dir / file_name).write_bytes(data[start : start + chunk_bytes])
+            chunk = data[start : start + chunk_bytes]
+            file_name = f"{name}-{index}.{'txt' if base64_text else 'bin'}"
+            (out_dir / file_name).write_bytes(
+                base64.b64encode(chunk) if base64_text else chunk
+            )
             files.append(file_name)
         manifest["variants"].append(
             {
@@ -159,8 +166,13 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--out", type=Path, required=True, help="directory to write")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--base64",
+        action="store_true",
+        help="write the weight files as base64 text, for a published Claude artifact",
+    )
     args = parser.parse_args(argv)
-    manifest = write_pack(args.out, seed=args.seed)
+    manifest = write_pack(args.out, seed=args.seed, base64_text=args.base64)
     for variant in manifest["variants"]:
         print(
             f"{variant['name']}: {variant['bytes'] / 1e6:.1f} MB in "

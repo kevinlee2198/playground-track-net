@@ -262,7 +262,9 @@ async function loadTensors(variant) {
   if (!state.weights[variant.name]) {
     setStatus(`Downloading the weights for ${variantLabel(variant)} (${Math.round(variant.bytes / 1e6)} MB)`);
     const chunks = [];
-    for (const file of variant.files) chunks.push(await download(file, (response) => response.arrayBuffer()));
+    for (const file of variant.files) {
+      chunks.push(await download(file, (response) => PackMath.readChunk(file, response)));
+    }
     const joined = PackMath.joinChunks(chunks);
     if (joined.byteLength !== variant.bytes) {
       throw new Error(

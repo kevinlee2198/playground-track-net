@@ -1,10 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>TrackNet Phone Speed</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
 <style>
   /* One column, read top to bottom on a phone: what this is, one button, the
      table that fills in as each network finishes, then the longer run. */
   :root {
+    color-scheme: light;
+    /* viewport-fit=cover draws the page under a phone's bars; .page keeps
+       clear of them at the sides. */
+    padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
     --bg: #f5f7fa;
     --surface: #ffffff;
     --fg: #16202c;
@@ -48,10 +56,15 @@
   }
 
   body {
+    margin: 0;
     background: var(--bg);
     color: var(--fg);
     font: 400 1rem/1.55 var(--font-body);
   }
+  /* bench.js shows and hides with the `hidden` attribute, which a display
+     rule on the same element would otherwise override. */
+  [hidden] { display: none !important; }
+  img { max-width: 100%; }
   .page {
     display: flex;
     flex-direction: column;
@@ -117,18 +130,23 @@
     border-radius: 0.5rem;
   }
   table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-  th, td { padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
+  th, td { padding: 0.6rem 0.5rem; text-align: left; vertical-align: top; }
+  th:first-child, td:first-child { padding-left: 0.75rem; }
+  th:last-child, td:last-child { padding-right: 0.75rem; }
   th { color: var(--muted); font-weight: 500; white-space: nowrap; }
   tbody tr { border-top: 1px solid var(--line); }
   .number { text-align: right; font-variant-numeric: tabular-nums; }
   td.number { font-weight: 600; }
-  td small { display: block; color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+  /* The small line may wrap: on a phone the table has to fit without scrolling,
+     or the Output column is out of sight. */
+  td small { display: block; color: var(--muted); font-size: 0.8rem; }
   .empty td, .muted { color: var(--muted); }
   .good { color: var(--good); }
   .warn { color: var(--warn); }
   .bad { color: var(--bad); }
 </style>
-
+</head>
+<body>
 <main class="page">
   <header>
     <p class="eyebrow">Browser speed test</p>
@@ -137,7 +155,7 @@
   </header>
 
   <section>
-    <p>Keep this page open and in front while it runs, and touch the screen if it starts to dim: a locked screen pauses the test. It takes a minute or two and downloads 53 MB of weights.</p>
+    <p>Keep this page open and in front while it runs, and touch the screen if it starts to dim: a locked screen pauses the test. It takes a minute or two and downloads up to 70 MB of weights, so use Wi-Fi.</p>
     <div class="controls">
       <button id="run" type="button">Run the test</button>
     </div>
@@ -195,3 +213,5 @@
 <script src="pack_math.js"></script>
 <script src="model.js"></script>
 <script src="bench.js"></script>
+</body>
+</html>

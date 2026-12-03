@@ -351,6 +351,25 @@ const tests = {
     }
   },
 
+  async "a weight file named .txt is read as base64 text, any other as its bytes, with or without the browser's own decoder"() {
+    const bytes = Uint8Array.from({ length: 1000 }, (_, index) => (index * 37 + 11) % 256);
+    const text = `${Buffer.from(bytes).toString("base64")}\n`;
+    const response = { text: async () => text, arrayBuffer: async () => bytes.buffer };
+    const native = Uint8Array.fromBase64;
+    try {
+      for (const decoder of [native, undefined]) {
+        Uint8Array.fromBase64 = decoder;
+        const decoded = await PackMath.readChunk("w16-0.txt", response);
+        assert.ok(decoded instanceof ArrayBuffer);
+        assert.deepEqual(new Uint8Array(decoded), bytes, decoder ? "native" : "atob");
+      }
+    } finally {
+      Uint8Array.fromBase64 = native;
+    }
+    assert.equal(await PackMath.readChunk("w16-0.bin", response), bytes.buffer);
+    await assert.rejects(PackMath.readChunk("w16-0.txt", { text: async () => "not base64 !" }));
+  },
+
   "splitTensors refuses weights that end early"() {
     const variant = manifest.variants[0];
     const short = PackMath.joinChunks(variant.files.map(readChunk)).slice(0, variant.bytes - 4);
@@ -469,13 +488,15 @@ const tests = {
   },
 };
 
-const results = { passed: [], failed: [] };
-for (const [name, run] of Object.entries(tests)) {
-  try {
-    run();
-    results.passed.push(name);
-  } catch (error) {
-    results.failed.push({ name, message: String(error && error.stack ? error.stack : error) });
+(async () => {
+  const results = { passed: [], failed: [] };
+  for (const [name, run] of Object.entries(tests)) {
+    try {
+      await run();
+      results.passed.push(name);
+    } catch (error) {
+      results.failed.push({ name, message: String(error && error.stack ? error.stack : error) });
+    }
   }
-}
-console.log(JSON.stringify(results));
+  console.log(JSON.stringify(results));
+})();
