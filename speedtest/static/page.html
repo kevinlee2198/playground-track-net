@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TrackNet Phone Speed</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+  /* One column, read top to bottom on a phone: what this is, one button, the
+     table that fills in as each network finishes, then the longer run. */
+  :root {
+    color-scheme: light;
+    /* viewport-fit=cover draws the page under a phone's bars; .page keeps
+       clear of them at the sides. */
+    padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+    --bg: #f5f7fa;
+    --surface: #ffffff;
+    --fg: #16202c;
+    --muted: #5a6877;
+    --line: #d5dce5;
+    --accent: #1d5fa6;
+    --on-accent: #ffffff;
+    --good: #17703f;
+    --warn: #8a5a00;
+    --bad: #b3261e;
+    --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f151c;
+      --surface: #18212b;
+      --fg: #e6ecf2;
+      --muted: #9aa8b7;
+      --line: #2c3947;
+      --accent: #6aa9ee;
+      --on-accent: #0b1622;
+      --good: #5fce8f;
+      --warn: #e0b055;
+      --bad: #ff8a80;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f151c;
+    --surface: #18212b;
+    --fg: #e6ecf2;
+    --muted: #9aa8b7;
+    --line: #2c3947;
+    --accent: #6aa9ee;
+    --on-accent: #0b1622;
+    --good: #5fce8f;
+    --warn: #e0b055;
+    --bad: #ff8a80;
+    color-scheme: dark;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 400 1rem/1.55 var(--font-body);
+  }
+  /* bench.js shows and hides with the `hidden` attribute, which a display
+     rule on the same element would otherwise override. */
+  [hidden] { display: none !important; }
+  img { max-width: 100%; }
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+    max-width: 44rem;
+    margin: 0 auto;
+    padding-block: 2rem 3rem;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  section, header {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+  h1, h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-weight: 600;
+    text-wrap: balance;
+  }
+  h1 { font-size: 1.75rem; line-height: 1.2; }
+  h2 { font-size: 1.15rem; line-height: 1.3; }
+  p { margin: 0; max-width: 65ch; }
+  .eyebrow {
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .note, #device, #saved { color: var(--muted); font-size: 0.9rem; }
+  #status { min-height: 1.55em; font-weight: 500; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+  button, select {
+    font: 500 1rem/1.2 var(--font-body);
+    border-radius: 0.5rem;
+    padding: 0.7rem 1.1rem;
+  }
+  button {
+    background: var(--accent);
+    color: var(--on-accent);
+    border: 1px solid var(--accent);
+    cursor: pointer;
+  }
+  button.quiet { background: transparent; color: var(--accent); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  select {
+    background: var(--surface);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    max-width: 100%;
+    min-width: 0;
+  }
+  button:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  .scroll {
+    overflow-x: auto;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { padding: 0.6rem 0.5rem; text-align: left; vertical-align: top; }
+  th:first-child, td:first-child { padding-left: 0.75rem; }
+  th:last-child, td:last-child { padding-right: 0.75rem; }
+  th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  tbody tr { border-top: 1px solid var(--line); }
+  .number { text-align: right; font-variant-numeric: tabular-nums; }
+  td.number { font-weight: 600; }
+  /* The small line may wrap: on a phone the table has to fit without scrolling,
+     or the Output column is out of sight. */
+  td small { display: block; color: var(--muted); font-size: 0.8rem; }
+  .empty td, .muted { color: var(--muted); }
+  .good { color: var(--good); }
+  .warn { color: var(--warn); }
+  .bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<main class="page">
+  <header>
+    <p class="eyebrow">Browser speed test</p>
+    <h1>How fast does the ball tracker run on this device?</h1>
+    <p>This page runs the TrackNet V2 network on this device's graphics chip, inside the browser, and times it. It runs the full network and two narrower ones, each on three 512×288 frames, as the tracker does. The weights are random numbers: speed does not depend on what they are.</p>
+  </header>
+
+  <section>
+    <p>Keep this page open and in front while it runs, and touch the screen if it starts to dim: a locked screen pauses the test. It takes a minute or two and downloads up to 70 MB of weights, so use Wi-Fi.</p>
+    <div class="controls">
+      <button id="run" type="button">Run the test</button>
+    </div>
+    <p id="status" role="status"></p>
+    <p id="device"></p>
+  </section>
+
+  <section>
+    <h2>Results</h2>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Network</th>
+            <th scope="col" class="number">ms</th>
+            <th scope="col" class="number">Frames/s</th>
+            <th scope="col">Output</th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          <tr class="empty"><td colspan="4">Nothing yet. Each network adds a row here as it finishes.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">ms is the time for one pass of the network: the middle one of up to 40 passes, each including reading the heatmaps back from the graphics chip. A live overlay at 30 frames a second needs 33 ms or less. GMACs is the network's cost: billions of multiply-adds per pass. The networks run on WebGPU; WebGL, which is slower, is tried only if WebGPU does not work.</p>
+  </section>
+
+  <section id="sustain" hidden>
+    <h2>Does it slow down as the device warms up?</h2>
+    <p>Runs one network non-stop for three minutes and shows its speed in 15-second steps.</p>
+    <div class="controls">
+      <select id="sustain-target" aria-label="Network to run"></select>
+      <button id="sustain-run" type="button">Run for 3 minutes</button>
+      <button id="sustain-stop" type="button" class="quiet" hidden>Stop</button>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Time</th>
+            <th scope="col" class="number">ms</th>
+            <th scope="col" class="number">Passes</th>
+          </tr>
+        </thead>
+        <tbody id="sustain-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <p id="saved"></p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js" integrity="sha384-vE8hbVJ4lezako5rlvE7bY0BVzWlFhZncPlckrqNwcUQpVtgbENTgZ8TBbnPjZre" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgpu@4.22.0/dist/tf-backend-webgpu.min.js" integrity="sha384-0cz8Hmjyhn7MyeyzI7MSTOuEdxiSNiwpDDPakM6XjdtC/Fb5/qRxkmLrTJROQqjQ" crossorigin="anonymous"></script>
+<script src="pack_math.js"></script>
+<script src="model.js"></script>
+<script src="bench.js"></script>
+</body>
+</html>

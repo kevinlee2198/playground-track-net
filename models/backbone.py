@@ -71,24 +71,32 @@ class UpBlock(nn.Module):
 
 
 class UNetBackbone(nn.Module):
-    """V2 U-Net encoder-decoder with skip connections and sigmoid output head."""
+    """V2 U-Net encoder-decoder with skip connections and sigmoid output head.
+
+    `base_channels` is the width of the first level, doubled at each level
+    below it. 64 is TrackNet V2, the only width trained; narrower models exist
+    for speed measurements (speedtest/). It must be a multiple of 8, the
+    GroupNorm group count.
+    """
 
     def __init__(
         self,
         in_channels: int = 9,
         num_classes: int = 3,
         apply_sigmoid: bool = True,
+        base_channels: int = 64,
     ) -> None:
         super().__init__()
         self.apply_sigmoid = apply_sigmoid
-        self.down1 = DownBlock(in_channels, 64)
-        self.down2 = DownBlock(64, 128)
-        self.down3 = DownBlock(128, 256)
-        self.bottleneck = Bottleneck(256, 512)
-        self.up1 = UpBlock(512 + 256, 256)
-        self.up2 = UpBlock(256 + 128, 128)
-        self.up3 = UpBlock(128 + 64, 64)
-        self.head = nn.Conv2d(64, num_classes, kernel_size=1)
+        c1, c2, c3, c4 = (base_channels * 2**level for level in range(4))
+        self.down1 = DownBlock(in_channels, c1)
+        self.down2 = DownBlock(c1, c2)
+        self.down3 = DownBlock(c2, c3)
+        self.bottleneck = Bottleneck(c3, c4)
+        self.up1 = UpBlock(c4 + c3, c3)
+        self.up2 = UpBlock(c3 + c2, c2)
+        self.up3 = UpBlock(c2 + c1, c1)
+        self.head = nn.Conv2d(c1, num_classes, kernel_size=1)
         self.sigmoid = nn.Sigmoid()
         self._init_head()
 
