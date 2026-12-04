@@ -20,7 +20,7 @@ const barEl = document.getElementById("bar");
 const state = {
   numFrames: 0,
   width: 0, height: 0,
-  run: "",
+  frameCacheBuster: "",
   writeToken: "",
   labels: {},
   current: 0,
@@ -36,11 +36,22 @@ const state = {
 };
 const images = new Map();
 let painted = null;
-let returning = false;
+let awaitingPaintAfterReturn = false;
 let press = null;
 
+function paintedNow(frame) {
+  return { frame, since: performance.now(), afterReturn: awaitingPaintAfterReturn };
+}
+
+function pressOnView(e) {
+  return {
+    frame: state.current, problem: labelProblem(), touch: e.pointerType === "touch",
+    clientX: e.clientX, clientY: e.clientY, rect: view.getBoundingClientRect(),
+  };
+}
+
 let drawPending = false;
-function render() {
+function scheduleDraw() {
   if (drawPending) return;
   drawPending = true;
   requestAnimationFrame(() => { drawPending = false; draw(); });
@@ -50,9 +61,9 @@ function frameImage(frame) {
   let image = images.get(frame);
   if (!image) {
     image = new Image();
-    image.onload = render;
-    image.onerror = () => { image.failed = true; render(); };
-    image.src = `/frames/${frame}?run=${state.run}`;
+    image.onload = scheduleDraw;
+    image.onerror = () => { image.failed = true; scheduleDraw(); };
+    image.src = `/frames/${frame}?run=${state.frameCacheBuster}`;
     images.set(frame, image);
   }
   return image;
@@ -77,7 +88,7 @@ function frameProblem(frame) {
   if (!ready(image)) return `frame ${frame} is still loading`;
   if (image.naturalWidth !== width || image.naturalHeight !== height)
     return `frame ${frame} is ${image.naturalWidth}x${image.naturalHeight}, not ${width}x${height}`;
-  return "";
+  return null;
 }
 
 function inputClosed() { return !state.numFrames || !!state.fatal; }
@@ -88,10 +99,10 @@ function labelProblem() {
   const problem = frameProblem(frame);
   if (problem) return problem;
   if (!painted || painted.frame !== frame)
-    return returning ? RETURN_PROBLEM : "too fast: the frame is not on screen yet";
+    return awaitingPaintAfterReturn ? RETURN_PROBLEM : "too fast: the frame is not on screen yet";
   if (performance.now() - painted.since < MIN_LOOK_MS)
     return painted.afterReturn ? RETURN_PROBLEM : "too fast: look at the frame first";
-  return "";
+  return null;
 }
 
 function clickProblem(down, up, rect) {
@@ -108,25 +119,25 @@ function clickProblem(down, up, rect) {
 
 function windowReturned() {
   painted = null;
-  returning = true;
+  awaitingPaintAfterReturn = true;
   if (press) press.problem ||= RETURN_PROBLEM;
-  render();
+  scheduleDraw();
 }
 
-function newInput() {
+function clearRefusalsUnlessSaving() {
   if (!state.saving) state.refused = [];
 }
 
-function stillSaving(what) {
+function refuseIfSaving(what) {
   if (!state.saving) return false;
   const refusal = `${what} on frame ${state.current} NOT done: the last change was still being saved`;
   if (!state.refused.includes(refusal)) state.refused.push(refusal);
-  render();
+  scheduleDraw();
   return true;
 }
 
 function whenIdle(action) {
-  return (what) => { if (!stillSaving(what)) action(); };
+  return (what) => { if (!refuseIfSaving(what)) action(); };
 }
 
 function shownFrame() {
@@ -138,7 +149,8 @@ function draw() {
   drawStatus();
   helpEl.hidden = !state.helpShown;
   if (!state.numFrames) return;
-  const scale = fitView(), shown = shownFrame(), image = frameImage(shown);
+  const scale = resizeViewToFit(placeStageAboveBar());
+  const shown = shownFrame(), image = frameImage(shown);
   viewCtx.fillStyle = "#000";
   viewCtx.fillRect(0, 0, state.width * scale.x, state.height * scale.y);
   if (ready(image)) {
@@ -148,18 +160,22 @@ function draw() {
   }
   if (frameProblem(shown)) painted = null;
   else if (!painted || painted.frame !== shown) {
-    painted = { frame: shown, since: performance.now(), afterReturn: returning };
-    returning = false;
+    painted = paintedNow(shown);
+    awaitingPaintAfterReturn = false;
   }
   if (state.showMarks) drawMarks(viewCtx, scale, 0, 0);
   drawMagnifier(image);
 }
 
-function fitView() {
+function placeStageAboveBar() {
   // Rounded up, so that a fractional height (at 125% scaling, say) cannot
   // cover the frame's last row
   const bar = Math.ceil(barEl.getBoundingClientRect().height);
   document.documentElement.style.setProperty("--bar", bar + "px");
+  return bar;
+}
+
+function resizeViewToFit(bar) {
   const fit = Math.min(innerWidth / state.width, (innerHeight - bar) / state.height);
   const dpr = devicePixelRatio || 1;
   const pixelWidth = Math.max(1, Math.round(state.width * fit * dpr));
@@ -267,12 +283,12 @@ function goTo(frame) {
   state.note = "";
   state.error = "";
   preload();
-  render();
+  scheduleDraw();
 }
 
 function goToFirstUnlabelled() {
   const frame = LabelMath.firstUnlabelled(state.labels, state.numFrames);
-  if (frame < 0) { state.note = "every frame is labelled"; render(); } else goTo(frame);
+  if (frame < 0) { state.note = "every frame is labelled"; scheduleDraw(); } else goTo(frame);
 }
 
 async function fetchJson(url, options) {
@@ -285,38 +301,39 @@ async function fetchJson(url, options) {
   return response.json();
 }
 
-async function sendChange(frame, method, body) {
-  try {
-    return await fetchJson(`/api/labels/${frame}`, {
-      method,
-      headers: { "Content-Type": "application/json", [TOKEN_HEADER]: state.writeToken },
-      body,
-    });
-  } catch (err) {
-    if (err.status === 409)
-      state.fatal = "Another tab or a newer run has taken over: reload this page. " +
-        `Frame ${frame} was NOT ${method === "PUT" ? "saved" : "cleared"}, and nothing ` +
-        `more can be from this page (${err.message}).`;
-    throw err;
-  }
+function sendChange(frame, method, body) {
+  return fetchJson(`/api/labels/${frame}`, {
+    method,
+    headers: { "Content-Type": "application/json", [TOKEN_HEADER]: state.writeToken },
+    body,
+  });
 }
 
-function failure(frame, done, err) {
-  return err.status
+function reportFailureAndStopIfTakenOver(frame, done, err) {
+  if (err.status === 409)
+    state.fatal = "Another tab or a newer run has taken over: reload this page. " +
+      `Frame ${frame} was NOT ${done}, and nothing more can be from this page (${err.message}).`;
+  state.error = err.status
     ? `Frame ${frame} NOT ${done} (${err.message})`
     : `Frame ${frame} may not have been ${done} (${err.message}): reload the page to check`;
 }
 
-async function saveLabel(visibility, x, y, problem) {
+function saveLabelUnless(problem, visibility, x, y) {
+  if (problem) refuseLabel(problem);
+  else saveLabel(visibility, x, y);
+}
+
+function refuseLabel(problem) {
+  state.note = "";
+  state.error = `Frame ${state.current} NOT saved: ${problem}`;
+  scheduleDraw();
+}
+
+async function saveLabel(visibility, x, y) {
   const frame = state.current, before = state.labels[frame];
   state.note = "";
-  if (problem) {
-    state.error = `Frame ${frame} NOT saved: ${problem}`;
-    render();
-    return;
-  }
   state.saving = true;
-  render();
+  scheduleDraw();
   try {
     state.labels[frame] = await sendChange(frame, "PUT", JSON.stringify({ visibility, x, y }));
     state.error = "";
@@ -328,10 +345,10 @@ async function saveLabel(visibility, x, y, problem) {
     }
     state.note = notes.join("; ");
   } catch (err) {
-    state.error = failure(frame, "saved", err);
+    reportFailureAndStopIfTakenOver(frame, "saved", err);
   } finally {
     state.saving = false;
-    render();
+    scheduleDraw();
   }
 }
 
@@ -339,50 +356,46 @@ async function clearLabel() {
   const frame = state.current;
   if (!(frame in state.labels)) {
     state.note = `frame ${frame} has no label to clear`;
-    render();
+    scheduleDraw();
     return;
   }
   state.saving = true;
-  render();
+  scheduleDraw();
   try {
     await sendChange(frame, "DELETE");
     delete state.labels[frame];
     state.error = "";
     state.note = `cleared frame ${frame}`;
   } catch (err) {
-    state.error = failure(frame, "cleared", err);
+    reportFailureAndStopIfTakenOver(frame, "cleared", err);
   } finally {
     state.saving = false;
-    render();
+    scheduleDraw();
   }
 }
 
 view.addEventListener("pointermove", (e) => {
   state.pointer = { clientX: e.clientX, clientY: e.clientY };
-  render();
+  scheduleDraw();
 });
-view.addEventListener("pointerleave", () => { state.pointer = null; render(); });
+view.addEventListener("pointerleave", () => { state.pointer = null; scheduleDraw(); });
 view.addEventListener("pointerdown", (e) => {
-  press = e.button !== 0 ? null : {
-    frame: state.current, problem: labelProblem(), touch: e.pointerType === "touch",
-    clientX: e.clientX, clientY: e.clientY, rect: view.getBoundingClientRect(),
-  };
+  press = e.button !== 0 ? null : pressOnView(e);
 });
 view.addEventListener("click", (e) => {
   const down = press;
   press = null;
   if (e.button !== 0 || inputClosed()) return;
-  newInput();
-  if (stillSaving("the click")) return;
+  clearRefusalsUnlessSaving();
+  if (refuseIfSaving("the click")) return;
   const rect = view.getBoundingClientRect();
-  saveLabel(e.shiftKey ? 2 : 1,
+  saveLabelUnless(clickProblem(down, e, rect), e.shiftKey ? 2 : 1,
     LabelMath.clickToLabel(e.clientX, rect.left, rect.width, state.width),
-    LabelMath.clickToLabel(e.clientY, rect.top, rect.height, state.height),
-    clickProblem(down, e, rect));
+    LabelMath.clickToLabel(e.clientY, rect.top, rect.height, state.height));
 });
 
 function labelKey(visibility) {
-  return whenIdle(() => saveLabel(visibility, null, null, labelProblem()));
+  return whenIdle(() => saveLabelUnless(labelProblem(), visibility, null, null));
 }
 function toggleHelp() { state.helpShown = !state.helpShown; }
 
@@ -412,23 +425,23 @@ addEventListener("keydown", (e) => {
   if (!KEY_ACTIONS[key] || (key === "Escape" && !state.helpShown)) return;
   e.preventDefault();
   if (e.repeat && !(key in MOVES)) return;
-  newInput();
+  clearRefusalsUnlessSaving();
   KEY_ACTIONS[key](KEY_NAMES[key] || (key.length === 1 ? key.toUpperCase() : key));
-  render();
+  scheduleDraw();
 });
 addEventListener("keyup", (e) => {
   if (e.key.toLowerCase() === "b" && state.showingPrevious) {
     state.showingPrevious = false;
     state.note = "";
-    render();
+    scheduleDraw();
   }
 });
-addEventListener("blur", () => { state.showingPrevious = false; render(); });
+addEventListener("blur", () => { state.showingPrevious = false; scheduleDraw(); });
 addEventListener("focus", windowReturned);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") windowReturned();
 });
-addEventListener("resize", render);
+addEventListener("resize", scheduleDraw);
 
 (async function start() {
   try {
@@ -436,7 +449,7 @@ addEventListener("resize", render);
     state.numFrames = clip.frames;
     state.width = clip.width;
     state.height = clip.height;
-    state.run = clip.run;
+    state.frameCacheBuster = clip.frame_cache_buster;
     state.writeToken = clip.write_token;
     state.labels = clip.labels;
     const first = LabelMath.firstUnlabelled(state.labels, state.numFrames);
@@ -446,5 +459,5 @@ addEventListener("resize", render);
   } catch (err) {
     state.error = `Cannot load the clip: ${err.message}`;
   }
-  render();
+  scheduleDraw();
 })();

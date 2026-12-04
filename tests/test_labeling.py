@@ -9,7 +9,9 @@ import stat
 import subprocess
 import sys
 import threading
+from enum import Enum, auto
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -512,6 +514,7 @@ def server(tmp_path: Path):
     )
     srv = LabelServer(0)
     srv.attach(frames, store)
+    srv.issue_token()
     # A short poll interval so that shutdown() returns at once
     thread = threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True)
     thread.start()
@@ -526,12 +529,16 @@ def connect(srv: LabelServer) -> http.client.HTTPConnection:
     return http.client.HTTPConnection(str(host), int(port), timeout=5)
 
 
+class Latest(Enum):
+    TOKEN = auto()
+
+
 def request(
     srv: LabelServer,
     method: str,
     path: str,
     body: object = None,
-    headers: dict | None = None,
+    token: str | None | Literal[Latest.TOKEN] = Latest.TOKEN,
 ) -> tuple[int, http.client.HTTPResponse, bytes]:
     conn = connect(srv)
     try:
@@ -539,8 +546,9 @@ def request(
             raw = body
         else:
             raw = json.dumps(body).encode()
-        headers = {TOKEN_HEADER: srv.write_token, **(headers or {})}
-        headers = {k: v for k, v in headers.items() if v is not None}
+        if token is Latest.TOKEN:
+            token = srv.write_token
+        headers = {} if token is None else {TOKEN_HEADER: token}
         conn.request(method, path, body=raw, headers=headers)
         response = conn.getresponse()
         return response.status, response, response.read()
@@ -558,8 +566,8 @@ def test_state_lists_size_and_labels(server: LabelServer):
         "height": HEIGHT,
         "labels": {},
     }
-    assert state["run"] == server.run_id
-    assert state["write_token"] == server.write_token != server.run_id
+    assert state["frame_cache_buster"] == server.frame_cache_buster
+    assert state["write_token"] == server.write_token != server.frame_cache_buster
     request(server, "PUT", "/api/labels/3", {"visibility": 2, "x": 1.5, "y": 2})
     state = json.loads(request(server, "GET", "/api/state")[2])
     assert state["labels"] == {"3": {"visibility": 2, "x": 1.5, "y": 2.0}}
@@ -569,37 +577,40 @@ def page_token(srv: LabelServer) -> str:
     return json.loads(request(srv, "GET", "/api/state")[2])["write_token"]
 
 
+def issued_token(srv: LabelServer) -> str:
+    assert srv.write_token is not None
+    return srv.write_token
+
+
 def test_each_state_request_issues_a_write_token_and_voids_the_last(
     server: LabelServer,
 ):
     first = page_token(server)
     put = {"visibility": 0}
-    assert request(server, "PUT", "/api/labels/0", put, {TOKEN_HEADER: first})[0] == 200
+    assert request(server, "PUT", "/api/labels/0", put, token=first)[0] == 200
     second = page_token(server)
     assert second != first
     before = server.store.path.read_bytes()
     for method, body in [("PUT", put), ("DELETE", None)]:
-        status, _, text = request(
-            server, method, "/api/labels/1", body, {TOKEN_HEADER: first}
-        )
+        status, _, text = request(server, method, "/api/labels/1", body, token=first)
         assert (status, text) == (409, TAKEN_OVER)
     assert server.store.path.read_bytes() == before
-    assert (
-        request(server, "PUT", "/api/labels/1", put, {TOKEN_HEADER: second})[0] == 200
-    )
+    assert request(server, "PUT", "/api/labels/1", put, token=second)[0] == 200
     assert sorted(server.store.labels) == [0, 1]
 
 
-def test_a_new_run_voids_every_token_and_has_a_new_run_id(server: LabelServer):
+def test_a_new_run_voids_every_token_and_has_a_new_frame_cache_buster(
+    server: LabelServer,
+):
     token = page_token(server)
     restarted = LabelServer(0)
     restarted.attach(server.frames, server.store)
     thread = threading.Thread(target=restarted.serve_forever, args=(0.02,))
     thread.start()
     try:
-        assert restarted.run_id != server.run_id
+        assert restarted.frame_cache_buster != server.frame_cache_buster
         status, _, text = request(
-            restarted, "PUT", "/api/labels/0", {"visibility": 0}, {TOKEN_HEADER: token}
+            restarted, "PUT", "/api/labels/0", {"visibility": 0}, token=token
         )
         assert (status, text) == (409, TAKEN_OVER)
         assert server.store.labels == {}
@@ -649,6 +660,20 @@ def test_legend_help_and_status_line_name_each_choice_alike(server: LabelServer)
     assert colours, "RING_COLOURS not found in page.js"
     assert f".ring.ball {{ border-color: {colours[1]}; }}" in page
     assert f".ring.hard {{ border-color: {colours[2]}; }}" in page
+
+
+def test_magnifier_size_in_the_page_is_mag_size_in_page_js():
+    script = (STATIC / "page.js").read_text()
+    assert "const MAG_SIZE = MAG_ZOOM * MAG_SPAN;" in script
+    zoom = re.search(r"const MAG_ZOOM = (\d+);", script)
+    span = re.search(r"const MAG_SPAN = (\d+);", script)
+    assert zoom and span, "MAG_ZOOM or MAG_SPAN not found in page.js"
+    size = int(zoom[1]) * int(span[1])
+    page = (STATIC / "index.html").read_text()
+    mag_css = re.search(r"#mag \{([^}]*)\}", page)
+    assert mag_css, "#mag not found in index.html"
+    assert f"width: {size}px; height: {size}px;" in mag_css[1]
+    assert f'<canvas id="mag" width="{size}" height="{size}"' in page
 
 
 def test_frame_is_the_image_with_a_cache_header(server: LabelServer):
@@ -717,7 +742,7 @@ def test_put_without_content_length_is_400(server: LabelServer):
     conn = connect(server)
     try:
         conn.putrequest("PUT", "/api/labels/0")
-        conn.putheader(TOKEN_HEADER, server.write_token)
+        conn.putheader(TOKEN_HEADER, issued_token(server))
         conn.endheaders()
         response = conn.getresponse()
         assert response.status == 400
@@ -756,12 +781,32 @@ def test_change_without_the_latest_token_is_409_and_writes_nothing(
     request(server, "PUT", "/api/labels/2", {"visibility": 0})
     before = server.store.path.read_bytes()
     body = {"visibility": 1, "x": 1, "y": 1} if method == "PUT" else None
-    status, _, text = request(
-        server, method, "/api/labels/2", body, headers={TOKEN_HEADER: token}
-    )
+    status, _, text = request(server, method, "/api/labels/2", body, token=token)
     assert (status, text) == (409, TAKEN_OVER)
     assert server.store.path.read_bytes() == before
     assert server.store.labels == {2: HandLabel(0, None, None)}
+
+
+@pytest.mark.parametrize("token", [None, "", "stale"])
+def test_no_change_is_taken_before_a_token_is_issued(
+    server: LabelServer, token: str | None
+):
+    unissued = LabelServer(0)
+    unissued.attach(server.frames, server.store)
+    thread = threading.Thread(target=unissued.serve_forever, args=(0.02,))
+    thread.start()
+    try:
+        assert unissued.write_token is None
+        for method, body in [("PUT", {"visibility": 0}), ("DELETE", None)]:
+            status, _, text = request(
+                unissued, method, "/api/labels/0", body, token=token
+            )
+            assert (status, text) == (409, TAKEN_OVER)
+        assert server.store.path.read_text() == HEADER
+    finally:
+        unissued.shutdown()
+        unissued.server_close()
+        thread.join(5)
 
 
 @pytest.mark.parametrize(
@@ -786,7 +831,7 @@ def test_requests_must_name_this_server_as_host(
         conn.putrequest(method, path, skip_host=True)
         if host is not None:
             conn.putheader("Host", host.format(port=port))
-        conn.putheader(TOKEN_HEADER, server.write_token)
+        conn.putheader(TOKEN_HEADER, issued_token(server))
         body = b'{"visibility": 0}' if method == "PUT" else b""
         conn.putheader("Content-Length", str(len(body)))
         conn.endheaders(body)

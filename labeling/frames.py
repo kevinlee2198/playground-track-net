@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, TypedDict
 
 import cv2
 
@@ -16,12 +18,36 @@ MANIFEST = "source.json"
 NUMBERED = re.compile(r"(.*?)([0-9]+)")
 
 
+class VideoRecord(TypedDict):
+    kind: Literal["video"]
+    name: str
+    bytes: int
+    mtime_ns: int
+
+
+class ExtractedVideoRecord(VideoRecord):
+    frames: int
+
+
+type FileNameAndSize = list[str | int]
+
+
+class DirectoryRecord(TypedDict):
+    kind: Literal["directory"]
+    path: str
+    count: int
+    files: list[FileNameAndSize]
+
+
+type SourceRecord = ExtractedVideoRecord | DirectoryRecord
+
+
 @dataclass(frozen=True)
 class FrameSet:
     paths: list[Path]
     width: int
     height: int
-    source: dict
+    source: SourceRecord
 
 
 def prepare_frames(source: str | Path, frames_dir: str | Path | None) -> FrameSet:
@@ -40,6 +66,7 @@ def prepare_frames(source: str | Path, frames_dir: str | Path | None) -> FrameSe
     of this one before it changed), is an error and left as it is.
     """
     source = Path(source)
+    record: SourceRecord
     if source.is_dir():
         if frames_dir is not None:
             raise ValueError("--frames-dir applies only to a video, not a directory")
@@ -56,7 +83,7 @@ def prepare_frames(source: str | Path, frames_dir: str | Path | None) -> FrameSe
     return FrameSet(paths, width, height, record)
 
 
-def record_before_decoding(source: str | Path) -> dict:
+def record_before_decoding(source: str | Path) -> VideoRecord | DirectoryRecord:
     """As much of the source record of ``source`` as is known without decoding
     it, in a second: a directory's whole record, a video's without its frame
     count."""
@@ -66,7 +93,9 @@ def record_before_decoding(source: str | Path) -> dict:
     return _video_record(source)
 
 
-def record_differences(then: dict, now: dict) -> list[str]:
+def record_differences(
+    then: Mapping[str, object], now: Mapping[str, object]
+) -> list[str]:
     """What differs between two source records, one phrase per key."""
     keys = ["kind"] if then.get("kind") != now.get("kind") else [*then, *now]
     differences = []
@@ -84,7 +113,7 @@ def record_differences(then: dict, now: dict) -> list[str]:
     return differences
 
 
-def _directory_record(directory: Path, paths: list[Path]) -> dict:
+def _directory_record(directory: Path, paths: list[Path]) -> DirectoryRecord:
     _require_numeric_order(directory, paths)
     return {
         "kind": "directory",
@@ -108,7 +137,7 @@ def _require_numeric_order(directory: Path, paths: list[Path]) -> None:
             )
 
 
-def _video_record(video: Path) -> dict:
+def _video_record(video: Path) -> VideoRecord:
     stat = video.stat()
     return {
         "kind": "video",
@@ -133,7 +162,8 @@ def _extract(video: Path, frames_dir: Path) -> None:
             count += 1
         if count == 0:
             raise ValueError(f"{video} decodes no frames")
-        (temp / MANIFEST).write_text(json.dumps({**record, "frames": count}) + "\n")
+        manifest = ExtractedVideoRecord(**record, frames=count)
+        (temp / MANIFEST).write_text(json.dumps(manifest) + "\n")
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
@@ -141,10 +171,12 @@ def _extract(video: Path, frames_dir: Path) -> None:
     print(f"Decoded {count} frames of {video} into {frames_dir}")
 
 
-def _finished_extraction(video: Path, frames_dir: Path) -> tuple[list[Path], dict]:
+def _finished_extraction(
+    video: Path, frames_dir: Path
+) -> tuple[list[Path], ExtractedVideoRecord]:
     fix = "pass another --frames-dir or remove it"
     try:
-        manifest = json.loads((frames_dir / MANIFEST).read_text())
+        manifest: ExtractedVideoRecord = json.loads((frames_dir / MANIFEST).read_text())
         count = int(manifest["frames"])
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise FileExistsError(

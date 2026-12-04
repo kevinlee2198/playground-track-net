@@ -6,7 +6,7 @@ import re
 import secrets
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,7 +39,7 @@ def allowed_hosts(port: int) -> tuple[str, ...]:
 class NotFound(Exception): ...
 
 
-class TakenOver(Exception): ...
+class StaleWriteToken(Exception): ...
 
 
 class LabelServer(ThreadingHTTPServer):
@@ -66,23 +66,24 @@ class LabelServer(ThreadingHTTPServer):
                 f"port {port} on {HOST} is in use, by another label run or another "
                 "program: pass another --port"
             ) from None
-        self.run_id = secrets.token_hex(8)
-        self.write_token = secrets.token_hex(16)
+        self.frame_cache_buster = secrets.token_hex(8)
+        self.write_token: str | None = None
         self._writer = threading.Lock()
 
     def attach(self, frames: FrameSet, store: LabelStore) -> None:
         self.frames, self.store = frames, store
 
-    def issue_token(self) -> tuple[str, dict[int, HandLabel]]:
+    def issue_token(self) -> tuple[str, Mapping[int, HandLabel]]:
         with self._writer:
-            self.write_token = secrets.token_hex(16)
-            return self.write_token, self.store.labels
+            token = secrets.token_hex(16)
+            self.write_token = token
+            return token, self.store.labels
 
     @contextmanager
     def as_writer(self, token: str | None) -> Iterator[None]:
         with self._writer:
-            if token != self.write_token:
-                raise TakenOver
+            if self.write_token is None or token != self.write_token:
+                raise StaleWriteToken
             yield
 
     def handle_error(self, request, client_address) -> None:
@@ -105,11 +106,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _answer(self, action: Callable[[], None]) -> None:
         try:
-            self._check_host()
+            self._refuse_dns_rebinding()
             action()
         except NotFound:
             self._send(404, b"not found\n")
-        except TakenOver:
+        except StaleWriteToken:
             self._send(409, TAKEN_OVER)
         except ValueError as e:
             self._send(400, f"{e}\n".encode())
@@ -118,7 +119,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError as e:
             self._send(500, f"{e}\n".encode())
 
-    def _check_host(self) -> None:
+    def _refuse_dns_rebinding(self) -> None:
         allowed = allowed_hosts(self.server.server_address[1])
         if self.headers.get("Host") not in allowed:
             raise ValueError(f"the Host header must be {' or '.join(allowed)}")
@@ -135,7 +136,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "frames": len(frames.paths),
                 "width": frames.width,
                 "height": frames.height,
-                "run": self.server.run_id,
+                "frame_cache_buster": self.server.frame_cache_buster,
                 "write_token": token,
                 "labels": {str(i): vars(label) for i, label in labels.items()},
             }
