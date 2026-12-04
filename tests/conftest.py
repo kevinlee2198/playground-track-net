@@ -20,7 +20,6 @@ FIXTURE_LABELS: list[tuple[int, int, int, int]] = [
 
 @pytest.fixture
 def sample_frames_dir(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a 9-frame dataset with synthetic images and a CSV label file."""
     frames_dir = tmp_path / "frames"
     frames_dir.mkdir()
     rng = np.random.RandomState(42)
@@ -41,7 +40,7 @@ def sample_frames_dir(tmp_path: Path) -> tuple[Path, Path]:
     return frames_dir, csv_path
 
 
-TENNIS_LABEL_ROWS = [  # file name, visibility, x, y, status — 1280x720 coordinates
+TENNIS_LABEL_ROWS = [
     ("0000.jpg", 1, 640, 360, 0),
     ("0001.jpg", 1, 650, 355, 0),
     ("0002.jpg", 2, 660, 350, 0),
@@ -54,10 +53,6 @@ TENNIS_CLIPS = ("game1/Clip1", "game1/Clip2", "game2/Clip1", "game3/Clip1")
 
 @pytest.fixture
 def tennis_root(tmp_path: Path) -> Path:
-    """Create a miniature TrackNet tennis dataset: game*/Clip*/ with JPEGs + Label.csv.
-
-    Frames are 1280x720; frame ``i`` is a uniform grey of level ``20 * i``.
-    """
     root = tmp_path / "tennis"
     for clip in TENNIS_CLIPS:
         clip_dir = root / clip
@@ -74,8 +69,8 @@ def tennis_root(tmp_path: Path) -> Path:
     return root
 
 
-BADMINTON_SIZE = (320, 180)  # width, height: 16:9 like the real 1280x720 videos
-BADMINTON_LABEL_ROWS = [  # Frame, Visibility, X, Y in 320x180 coordinates
+BADMINTON_SIZE = (320, 180)
+BADMINTON_LABEL_ROWS = [
     (0, 1, 160, 90),
     (1, 1, 165, 85),
     (2, 0, 0, 0),
@@ -83,10 +78,8 @@ BADMINTON_LABEL_ROWS = [  # Frame, Visibility, X, Y in 320x180 coordinates
     (4, 1, 180, 70),
     (5, 1, 185, 65),
 ]
-# <part>/<match>/<rally> -> video frames. Match names repeat across parts, and
-# match10 sorts after match2 only in natural order.
 BADMINTON_RALLIES = {
-    "Professional/match10/1_01_01": 9,  # 3 trailing video frames without labels
+    "Professional/match10/1_01_01": 9,
     "Professional/match2/1_01_10": 6,
     "Professional/match2/1_01_02": 6,
     "Amateur/match2/1_01_01": 6,
@@ -95,13 +88,10 @@ BADMINTON_RALLIES = {
 
 
 def badminton_grey(i: int) -> int:
-    """The uniform grey level of video frame ``i`` in the badminton fixture."""
     return 25 * i
 
 
 def write_badminton_video(path: Path, num_frames: int) -> None:
-    """An mp4v video of ``num_frames`` uniform grey frames, frame i at
-    ``badminton_grey(i)``. mp4v is lossy: decoded levels are a few units off."""
     path.parent.mkdir(parents=True, exist_ok=True)
     width, height = BADMINTON_SIZE
     writer = cv2.VideoWriter(
@@ -125,12 +115,6 @@ def write_badminton_labels(
 
 @pytest.fixture
 def badminton_root(tmp_path: Path) -> Path:
-    """Create a miniature CoachAI badminton dataset, before frame extraction:
-    <part>/<match>/video/<rally>.mp4 and <part>/<match>/csv/<rally>_ball.csv.
-
-    Every rally has the six label rows of ``BADMINTON_LABEL_ROWS``; its video
-    has the number of frames ``BADMINTON_RALLIES`` gives.
-    """
     root = tmp_path / "badminton"
     for rally, num_frames in BADMINTON_RALLIES.items():
         match, name = rally.rsplit("/", 1)
@@ -139,16 +123,10 @@ def badminton_root(tmp_path: Path) -> Path:
     return root
 
 
-CLIP_SIZE = (160, 90)  # width, height of write_moving_square_clip's frames
+CLIP_SIZE = (160, 90)
 
 
 def write_moving_square_clip(path: Path, num_frames: int) -> Path:
-    """A clip of a fixed dark random scene with a white square moving across it,
-    absent from every seventh frame (i % 7 == 3).
-
-    An mp4v video when ``path`` ends in ``.mp4``, otherwise a directory of PNG
-    frames ``NNNN.png``. mp4v is lossy, so compare decoded frames, not these.
-    """
     width, height = CLIP_SIZE
     scene = np.random.default_rng(0).integers(0, 80, (height, width, 3), np.uint8)
     images = []
@@ -179,14 +157,6 @@ def spy_on_video_capture(
     frame_count: int | None = None,
     short_pass: tuple[int | None, int] | None = None,
 ) -> dict[str, int]:
-    """Replace ``cv2.VideoCapture`` with a wrapper that counts decoding passes.
-
-    A pass is a capture that ``read`` is called on at least once; the returned
-    dict's ``"passes"`` holds how many there have been, and ``"open"`` how many
-    captures have not been released. With ``frame_count`` the wrapper reports
-    that as the container's ``CAP_PROP_FRAME_COUNT``. With ``short_pass=(p, k)``
-    pass ``p`` (counting from 1; None for every pass) ends after ``k`` frames.
-    """
     real_capture = cv2.VideoCapture
     stats = {"passes": 0, "open": 0}
 

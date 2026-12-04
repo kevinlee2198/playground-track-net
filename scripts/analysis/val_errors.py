@@ -27,7 +27,7 @@ from training.evaluate import aggregate_metrics, classify_frame
 from training.run import _build_datasets, checkpoint_background, load_config
 
 THRESHOLDS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
-NEAR_PX = 10.0  # a detection further than this from the label is on something else
+NEAR_PX = 10.0
 FIELDS = (
     "clip frame slot raw_vis visible gx gy detected max "
     "bx by wx wy ax ay size peak blobs"
@@ -35,7 +35,6 @@ FIELDS = (
 
 
 def raw_visibility(label_path) -> dict[int, int]:
-    """The dataset's own visibility value (0-3) per frame id."""
     with open(label_path, newline="") as f:
         return {
             int(row["file name"].split(".")[0]): int(row["visibility"])
@@ -44,9 +43,6 @@ def raw_visibility(label_path) -> dict[int, int]:
 
 
 def decode(heatmap: np.ndarray, threshold: float) -> dict | None:
-    """The largest component above ``threshold``: binary centroid (bx, by; the
-    shipped decoder), value-weighted centroid (wx, wy), argmax (ax, ay), size,
-    peak and the number of components. None when nothing is above it."""
     binary = heatmap > threshold
     labeled, count = ndimage.label(binary)
     if count == 0:
@@ -73,8 +69,6 @@ def decode(heatmap: np.ndarray, threshold: float) -> dict | None:
 def outcome(
     position: dict | None, row: dict, limit: float, shift_x: float = 0.0
 ) -> str:
-    """``classify_frame`` on the binary centroid of ``position`` (None when
-    nothing was detected), moved ``shift_x`` px in x."""
     if position is None:
         prediction = (0.0, 0.0, False)
     else:
@@ -84,7 +78,6 @@ def outcome(
 
 
 def count_outcomes(rows: list[dict], limit: float, shift_x: float = 0.0) -> Counter:
-    """Outcomes of scored rows, each judged on its own detection at 0.5."""
     return Counter(
         outcome(row if row["detected"] else None, row, limit, shift_x) for row in rows
     )
@@ -101,18 +94,14 @@ def format_counts(counts: Counter) -> str:
 
 
 def label_offset(row: dict, centroid: str = "b") -> tuple[float, float]:
-    """Detected minus labelled position for one of the centroids in ``decode``
-    (b, w or a)."""
     return row[centroid + "x"] - row["gx"], row[centroid + "y"] - row["gy"]
 
 
 def is_near(row: dict) -> bool:
-    """Whether the binary centroid is within ``NEAR_PX`` of the label."""
     return math.hypot(*label_offset(row)) <= NEAR_PX
 
 
 def score_frames(config: dict, weights: str) -> tuple[list[dict], dict[float, Counter]]:
-    """One row per validation frame, plus 4 px outcome counts per threshold."""
     width, height = config["input_size"]
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, stored = load_model(weights, device)
@@ -135,7 +124,6 @@ def score_frames(config: dict, weights: str) -> tuple[list[dict], dict[float, Co
                     start = next(starts)
                     for slot, heatmap in enumerate(window):
                         label = clip.labels[start + slot]
-                        # A label that is not visible has no position to report.
                         gx = gy = math.nan
                         if label.visible:
                             gx = source_to_model(label.x, source_width, width)

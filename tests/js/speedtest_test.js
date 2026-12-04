@@ -1,8 +1,4 @@
-// Tests of the speed-test page's pure functions (speedtest/static/pack_math.js)
-// and of its network (model.js), whose numbers are checked against PyTorch's
-// off the device, with a stand-in for TensorFlow.js that computes. Run by
-// tests/test_speedtest.py:
-//   node tests/js/speedtest_test.js speedtest/static <fixture.json> <pack dir>
+// Usage: node tests/js/speedtest_test.js speedtest/static <fixture.json> <pack dir>
 // The fixture holds values computed by Python; the pack is a small one written
 // by speedtest.pack. Prints {"passed": [names], "failed": [{name, message}]}.
 "use strict";
@@ -33,8 +29,6 @@ function stridesOf(shape) {
   return strides;
 }
 
-// For every flat index of `shape`, the flat index in `target` of the element
-// it maps to, where `source(coords, axis)` gives the coordinate along `axis`.
 function indexMap(shape, target, source) {
   const map = new Int32Array(size(shape));
   const strides = stridesOf(target);
@@ -51,15 +45,8 @@ function indexMap(shape, target, source) {
   return map;
 }
 
-// A stand-in for TensorFlow.js that computes, in float64, with the library's
-// semantics for exactly the calls model.js makes, images being (batch, row,
-// column, channel). It refuses what the real library would refuse (a missing
-// or disposed tensor, a kernel that does not fit its input, sizes that do not
-// line up), records which tensors each call read, and counts live tensors and
-// float values as the library's memory() would: a reshape shares its input's
-// values, and tidy() frees what its function made, except what it returns.
 function numericTf() {
-  const owners = new Map(); // values -> live tensors on them
+  const owners = new Map();
   const scopes = [];
   const used = new Set();
   const live = new Set();
@@ -108,7 +95,6 @@ function numericTf() {
     for (let i = 0; i < out.length; i++) out[i] = f(x.values[i]);
     return make(out, x.shape);
   }
-  // A rank-1 tensor of one value per channel of `x`.
   function perChannel(value, x, what) {
     needs(value, what);
     assert.deepEqual(value.shape, [x.shape[3]], `${what} shape`);
@@ -301,8 +287,6 @@ function numericTf() {
   };
 }
 
-// One pass of `variant` on the fixed input, with what the stand-in saw.
-// Memoised: a pass of the wider network takes about a second.
 const passes = {};
 function pass(variant) {
   if (!passes[variant.name]) {
@@ -383,13 +367,11 @@ const tests = {
     const output = Float32Array.from(fixture.output);
     const exact = PackMath.referenceError(output, height, width, 3, stride, reference);
     assert.ok(exact.max < 1e-6, `max ${exact.max}`);
-    // The first sampled pixel is (stride / 2, stride / 2); its second heatmap.
     const at = ((stride >> 1) * width + (stride >> 1)) * 3 + 1;
     output[at] += 0.25;
     const off = PackMath.referenceError(output, height, width, 3, stride, reference);
     assert.ok(Math.abs(off.max - 0.25) < 1e-6, `max ${off.max}`);
     assert.ok(Math.abs(off.mean - 0.25 / reference.length) < 1e-6, `mean ${off.mean}`);
-    // A value one pixel off the sampling grid is not looked at.
     output[at] -= 0.25;
     output[at + 3] += 0.25;
     assert.ok(PackMath.referenceError(output, height, width, 3, stride, reference).max < 1e-6);
@@ -399,7 +381,7 @@ const tests = {
     const { height, width } = manifest.input;
     const stride = manifest.reference_stride;
     const output = Float32Array.from(fixture.output);
-    output[((stride >> 1) * width + (stride >> 1)) * 3] = NaN; // the first value compared
+    output[((stride >> 1) * width + (stride >> 1)) * 3] = NaN;
     const error = PackMath.referenceError(output, height, width, 3, stride, manifest.variants[0].reference);
     assert.ok(Number.isNaN(error.max), `max ${error.max}`);
     assert.ok(Number.isNaN(error.mean), `mean ${error.mean}`);
@@ -416,11 +398,10 @@ const tests = {
 
   "summarize gives the median, the 95th percentile and the range"() {
     const times = [];
-    for (let i = 20; i >= 1; i--) times.push(i); // 20, 19, ... 1
+    for (let i = 20; i >= 1; i--) times.push(i);
     assert.deepEqual(PackMath.summarize(times), { runs: 20, median: 10, p95: 19, min: 1, max: 20 });
     assert.deepEqual(PackMath.summarize([7]), { runs: 1, median: 7, p95: 7, min: 7, max: 7 });
     assert.deepEqual(PackMath.summarize([30, 10, 20]), { runs: 3, median: 20, p95: 30, min: 10, max: 30 });
-    // Sorted as numbers, not as text.
     assert.equal(PackMath.summarize([100, 9, 20]).median, 20);
   },
 
@@ -459,22 +440,11 @@ const tests = {
     const left = live.filter((tensor) => !weights.includes(tensor)).map((tensor) => `[${tensor.shape}]`);
     assert.equal(left.length, 0, `tensors left besides the weights: ${left.join(", ")}`);
     assert.equal(live.length, weights.length, "weights disposed by the pass");
-    // Counted in c x P values (c the base width, P the pixels of a frame), the
-    // most a pass holds besides its input is reached in up3's first block. The
-    // forward tidy holds every block output made so far: the skips and pools
-    // of down1-3 (1 + 1/4 + 1/2 + 1/8 + 1/4 + 1/16), the bottleneck's three
-    // (3/8), up1's and up2's (1/4 + 1/2), 3.3125 in all. up3's block holds
-    // the joined input (3), the convolution, its normalised copy and that
-    // copy's ReLU (1 each), 6 in all, plus each group's statistics, a few c
-    // values. One tidy round the whole pass would keep every intermediate to
-    // the end: down1 alone makes 6, and up3 11 more (about 27 c x P in all).
     const c = variant.base_channels;
     const bound = (3.3125 + 6) * c * height * width + 8 * c;
     assert.ok(peak <= bound, `${peak} float values live at once, more than ${bound}`);
   },
 
-  // The page's own refusal, not the stand-in's: TensorFlow.js would compute
-  // on without a norm's scale or shift.
   "the network refuses a pack with a convolution, a norm scale or a norm shift missing"() {
     const { height, width, channels } = manifest.input;
     for (const name of ["up2.conv1.conv.weight", "down2.conv2.norm.weight", "up2.conv1.norm.bias"]) {

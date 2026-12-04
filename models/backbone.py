@@ -3,8 +3,6 @@ import torch.nn as nn
 
 
 class ConvBlock(nn.Module):
-    """Conv2d(3x3, pad=1) -> GroupNorm(num_groups=8) -> ReLU."""
-
     def __init__(self, in_channels: int, out_channels: int) -> None:
         super().__init__()
         self.conv = nn.Conv2d(
@@ -22,8 +20,6 @@ class ConvBlock(nn.Module):
 
 
 class DownBlock(nn.Module):
-    """2x ConvBlock + MaxPool2x2. Returns (pooled, skip)."""
-
     def __init__(self, in_channels: int, out_channels: int) -> None:
         super().__init__()
         self.conv1 = ConvBlock(in_channels, out_channels)
@@ -37,8 +33,6 @@ class DownBlock(nn.Module):
 
 
 class Bottleneck(nn.Module):
-    """3x ConvBlock at the U-Net bottom."""
-
     def __init__(self, in_channels: int, out_channels: int) -> None:
         super().__init__()
         self.conv1 = ConvBlock(in_channels, out_channels)
@@ -52,8 +46,6 @@ class Bottleneck(nn.Module):
 
 
 class UpBlock(nn.Module):
-    """Upsample2x + skip concat + 2x ConvBlock."""
-
     def __init__(self, in_channels: int, out_channels: int) -> None:
         super().__init__()
         self.up = nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False)
@@ -62,7 +54,6 @@ class UpBlock(nn.Module):
 
     def forward(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
         x = self.up(x)
-        # Guard against spatial mismatch from odd input dimensions
         if x.shape[2:] != skip.shape[2:]:
             x = x[:, :, : skip.shape[2], : skip.shape[3]]
         x = torch.cat([x, skip], dim=1)
@@ -74,9 +65,7 @@ class UNetBackbone(nn.Module):
     """V2 U-Net encoder-decoder with skip connections and sigmoid output head.
 
     `base_channels` is the width of the first level, doubled at each level
-    below it. 64 is TrackNet V2, the only width trained; narrower models exist
-    for speed measurements (speedtest/). It must be a multiple of 8, the
-    GroupNorm group count.
+    below it. It must be a multiple of 8, the GroupNorm group count.
     """
 
     def __init__(

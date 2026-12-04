@@ -1,65 +1,50 @@
-// The labelling page: one `state` object drawn by draw(). Loaded after label_math.js.
 "use strict";
-const ZOOM = 8;            // magnifier: view pixels per source pixel
-const MAG_SPAN = 41;       // magnifier: source pixels across
-const MAG_SIZE = ZOOM * MAG_SPAN;  // magnifier: CSS pixels across (328)
-const RING_RADIUS = 7;     // source pixels (the ball is ~10 px across at 1080p)
-const MIN_LOOK_MS = 250;   // a frame takes a label only after this long on screen
-const MAX_CLICK_MOVE = 2;  // CSS pixels the pointer may move between press and release
-const PRELOAD_BEHIND = 3, PRELOAD_AHEAD = 6;  // frames loaded round the current one
-// In the words of the legend and the help in index.html (test_labeling.py checks)
+const MAG_ZOOM = 8;
+const MAG_SPAN = 41;
+const MAG_SIZE = MAG_ZOOM * MAG_SPAN;
+const RING_RADIUS = 7;
+const MIN_LOOK_MS = 250;
+const MAX_CLICK_MOVE = 2;
+const PRELOAD_BEHIND = 3, PRELOAD_AHEAD = 6;
 const VISIBILITY_NAMES = { 0: "no ball", 1: "ball", 2: "ball, hard to see", 3: "cannot tell" };
-const RING_COLOURS = { 1: "#3f3", 2: "#fa0" };  // also .ring.ball and .ring.hard in index.html
+const RING_COLOURS = { 1: "#3f3", 2: "#fa0" };
 const KEY_NAMES = { " ": "Space", ArrowLeft: "Left", ArrowRight: "Right" };
-const TOKEN_HEADER = "X-Label-Write-Token";  // this page's write token, on every change
+const TOKEN_HEADER = "X-Label-Write-Token";
 const RETURN_PROBLEM = "the window has only just come back to the front: look at the frame first";
 
 const view = document.getElementById("view"), viewCtx = view.getContext("2d");
 const mag = document.getElementById("mag"), magCtx = mag.getContext("2d");
 const statusEl = document.getElementById("status"), helpEl = document.getElementById("help");
-const barEl = document.getElementById("bar");  // the legend and the status line, below the frame
+const barEl = document.getElementById("bar");
 
-// Everything the page shows is drawn from this by draw(). Handlers change it
-// and call render(); nothing else touches the canvases or the status bar.
 const state = {
-  numFrames: 0,           // 0 until /api/state has loaded
-  width: 0, height: 0,    // of every frame, in source pixels
-  run: "",                // this server run's id, part of every frame URL
-  writeToken: "",         // sent with every change; void once another page loads
-  labels: {},             // frame -> {visibility, x, y}, as saved on the server
-  current: 0,             // the frame shown and labelled
+  numFrames: 0,
+  width: 0, height: 0,
+  run: "",
+  writeToken: "",
+  labels: {},
+  current: 0,
   showMarks: true,
-  showingPrevious: false, // B is held
+  showingPrevious: false,
   helpShown: false,
-  saving: false,          // a change is on its way to the server
-  error: "",              // shown first, in red, until the next success or move
-  fatal: "",              // the page cannot go on: shown for good, and input is refused
-  note: "",               // a remark on the last action, cleared by the next one or a move
-  refused: [],            // inputs refused during a save: shown in red until the next input
-  pointer: null,          // the cursor over the frame: {clientX, clientY}
+  saving: false,
+  error: "",
+  fatal: "",
+  note: "",
+  refused: [],
+  pointer: null,
 };
-const images = new Map();  // frame -> Image, for the frames round the current one
-// The frame draw() last put on the view and when (performance.now()), or null
-// while no frame image is on it; afterReturn: painted just after the window
-// came back to the front. A label is taken only for a frame on screen for
-// MIN_LOOK_MS.
+const images = new Map();
 let painted = null;
-// True from the window's coming back to the front until draw() paints again
 let returning = false;
-// The pointer-down of the click in progress: {frame, problem, touch, clientX,
-// clientY, rect}, the frame current then, why it could not take a label then,
-// whether it was a touch, where, and the view's bounding rectangle; null if
-// no left-button press began on the view.
 let press = null;
 
 let drawPending = false;
-function render() {  // draw once, before the next repaint
+function render() {
   if (drawPending) return;
   drawPending = true;
   requestAnimationFrame(() => { drawPending = false; draw(); });
 }
-
-// Images
 
 function frameImage(frame) {
   let image = images.get(frame);
@@ -79,14 +64,13 @@ function preload() {
   const { current, numFrames } = state;
   for (let i = current - PRELOAD_BEHIND; i <= current + PRELOAD_AHEAD; i++) {
     if (i < 0 || i >= numFrames) continue;
-    if (images.get(i)?.failed) images.delete(i);  // try a failed frame again
+    if (images.get(i)?.failed) images.delete(i);
     frameImage(i);
   }
   for (const i of [...images.keys()])
     if (i < current - 2 * PRELOAD_BEHIND || i > current + 2 * PRELOAD_AHEAD) images.delete(i);
 }
 
-// Why a frame's image cannot be labelled, or "" when it can.
 function frameProblem(frame) {
   const image = frameImage(frame), { width, height } = state;
   if (image.failed) return `frame ${frame} failed to load (go to another frame and back to retry)`;
@@ -96,30 +80,8 @@ function frameProblem(frame) {
   return "";
 }
 
-// Input rules
-//
-// - no input acts before the clip has loaded or once the page has stopped for
-//   good (inputClosed);
-// - one change at a time: a move or change while one is being saved is refused
-//   (stillSaving), and the refusal stays in red, beside the save's own result,
-//   until the next input (newInput);
-// - a label is saved only when labelProblem() is "", for a key when it is
-//   pressed (a held key acts once) and for a click both when the button went
-//   down on this frame and when the click ends (clickProblem). Otherwise the
-//   status line says why, in red, and nothing is saved;
-// - labelProblem() asks for the frame to have been painted MIN_LOOK_MS ago,
-//   and the clock starts again after a move, after a save on the last frame
-//   (so a double click saves once), and when the window comes back to the
-//   front or the tab is shown again (windowReturned), which also voids a
-//   press made before: the click that brings the window back labels nothing;
-// - a click is refused when the pointer moved more than MAX_CLICK_MOVE CSS
-//   pixels between press and release, when the view's place or size on the
-//   page changed between them (a resize, or the legend wrapping), or when it
-//   is a touch (no magnifier).
-
 function inputClosed() { return !state.numFrames || !!state.fatal; }
 
-// Why the current frame cannot take a label now, or "" when it can.
 function labelProblem() {
   const frame = state.current;
   if (state.showingPrevious) return "B was held: the previous frame was showing";
@@ -132,9 +94,6 @@ function labelProblem() {
   return "";
 }
 
-// Why a click cannot label the current frame, or "" when it can. `down` is
-// `press` as the click ends, `up` the click event and `rect` the view's
-// bounding rectangle then.
 function clickProblem(down, up, rect) {
   if (!down) return "the click did not start on the frame";
   if (down.touch) return "touch is not taken, as it has no magnifier: use a mouse or touchpad";
@@ -147,9 +106,6 @@ function clickProblem(down, up, rect) {
   return labelProblem();
 }
 
-// The window came back to the front, or the tab was shown again: what was on
-// screen before is forgotten, so the frame must be on screen MIN_LOOK_MS
-// again, and a press that came before this cannot make a label.
 function windowReturned() {
   painted = null;
   returning = true;
@@ -157,14 +113,10 @@ function windowReturned() {
   render();
 }
 
-// An input has arrived: the refusals shown so far go, unless a save is still
-// in flight (the input will be refused and join them).
 function newInput() {
   if (!state.saving) state.refused = [];
 }
 
-// True, and the refusal of `what` kept for the status line, while a change is
-// being saved: one at a time.
 function stillSaving(what) {
   if (!state.saving) return false;
   const refusal = `${what} on frame ${state.current} NOT done: the last change was still being saved`;
@@ -176,8 +128,6 @@ function stillSaving(what) {
 function whenIdle(action) {
   return (what) => { if (!stillSaving(what)) action(); };
 }
-
-// Drawing
 
 function shownFrame() {
   const { current, showingPrevious } = state;
@@ -205,10 +155,6 @@ function draw() {
   drawMagnifier(image);
 }
 
-// Sizes the view to the largest that fits above the bar (the legend, which
-// wraps in a narrow window, and the status line), its CSS size that of its
-// bitmap so that the image is shown pixel for pixel, and returns its scale:
-// CSS pixels per source pixel, across (x) and down (y).
 function fitView() {
   // Rounded up, so that a fractional height (at 125% scaling, say) cannot
   // cover the frame's last row
@@ -228,9 +174,6 @@ function fitView() {
   return { x: pixelWidth / dpr / state.width, y: pixelHeight / dpr / state.height };
 }
 
-// The marks in a view that shows the source from (startU, startV) at scale.x
-// and scale.y view pixels per source pixel: dots for the two previous frames'
-// labels, a ring for this frame's.
 function drawMarks(ctx, scale, startU, startV) {
   const { labels, current } = state;
   const at = (label) => [
@@ -258,12 +201,11 @@ function drawMagnifier(image) {
   const { pointer, width, height } = state;
   mag.hidden = !pointer || !ready(image);
   if (mag.hidden) return;
-  // The cursor's source position, from the view as it is now laid out
   const rect = view.getBoundingClientRect();
   const u = LabelMath.toSourceEdge(pointer.clientX, rect.left, rect.width, width);
   const v = LabelMath.toSourceEdge(pointer.clientY, rect.top, rect.height, height);
   const rightHalf = pointer.clientX > innerWidth / 2;
-  mag.style.left = rightHalf ? "8px" : "auto";  // away from the cursor
+  mag.style.left = rightHalf ? "8px" : "auto";
   mag.style.right = rightHalf ? "auto" : "8px";
   const dpr = devicePixelRatio || 1, pixels = Math.round(MAG_SIZE * dpr);
   if (mag.width !== pixels) {
@@ -272,7 +214,6 @@ function drawMagnifier(image) {
   }
   mag.style.width = mag.style.height = MAG_SIZE + "px";
   magCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  // The source square shown, centred on the cursor, and the part of it inside the image
   const startU = u - MAG_SPAN / 2, startV = v - MAG_SPAN / 2;
   const u0 = Math.max(0, startU), v0 = Math.max(0, startV);
   const u1 = Math.min(width, startU + MAG_SPAN), v1 = Math.min(height, startV + MAG_SPAN);
@@ -281,10 +222,9 @@ function drawMagnifier(image) {
   magCtx.imageSmoothingEnabled = false;
   if (u1 > u0 && v1 > v0)
     magCtx.drawImage(image, u0, v0, u1 - u0, v1 - v0,
-      (u0 - startU) * ZOOM, (v0 - startV) * ZOOM, (u1 - u0) * ZOOM, (v1 - v0) * ZOOM);
-  if (state.showMarks) drawMarks(magCtx, { x: ZOOM, y: ZOOM }, startU, startV);
-  // The crosshair meets where a click lands, leaving the ball's pixels clear
-  const centre = MAG_SIZE / 2, gap = 1.5 * ZOOM;
+      (u0 - startU) * MAG_ZOOM, (v0 - startV) * MAG_ZOOM, (u1 - u0) * MAG_ZOOM, (v1 - v0) * MAG_ZOOM);
+  if (state.showMarks) drawMarks(magCtx, { x: MAG_ZOOM, y: MAG_ZOOM }, startU, startV);
+  const centre = MAG_SIZE / 2, gap = 1.5 * MAG_ZOOM;
   magCtx.strokeStyle = "rgba(255, 40, 40, 0.9)";
   magCtx.lineWidth = 1;
   magCtx.beginPath();
@@ -322,8 +262,6 @@ function drawStatus() {
   statusEl.textContent = parts.join("   ·   ");
 }
 
-// Actions
-
 function goTo(frame) {
   state.current = LabelMath.clamp(frame, 0, state.numFrames - 1);
   state.note = "";
@@ -337,8 +275,6 @@ function goToFirstUnlabelled() {
   if (frame < 0) { state.note = "every frame is labelled"; render(); } else goTo(frame);
 }
 
-// The response's JSON, or an Error with its status (0 if there was no
-// response) and text.
 async function fetchJson(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
@@ -349,8 +285,6 @@ async function fetchJson(url, options) {
   return response.json();
 }
 
-// Sends a change of a frame's label and returns the server's answer. A 409
-// (another page has the write token now) stops the page for good.
 async function sendChange(frame, method, body) {
   try {
     return await fetchJson(`/api/labels/${frame}`, {
@@ -367,16 +301,12 @@ async function sendChange(frame, method, body) {
   }
 }
 
-// What the status line says when a change failed: the server's refusal, or,
-// with no answer, that the change may or may not have been made.
 function failure(frame, done, err) {
   return err.status
     ? `Frame ${frame} NOT ${done} (${err.message})`
     : `Frame ${frame} may not have been ${done} (${err.message}): reload the page to check`;
 }
 
-// Saves a label for the current frame and moves to the next, or, when `problem`
-// says why the frame cannot take one, shows that and saves nothing.
 async function saveLabel(visibility, x, y, problem) {
   const frame = state.current, before = state.labels[frame];
   state.note = "";
@@ -394,7 +324,7 @@ async function saveLabel(visibility, x, y, problem) {
     if (frame + 1 < state.numFrames) goTo(frame + 1);
     else {
       notes.push("that was the last frame");
-      painted = null;  // look again before another label of it
+      painted = null;
     }
     state.note = notes.join("; ");
   } catch (err) {
@@ -427,8 +357,6 @@ async function clearLabel() {
   }
 }
 
-// Input
-
 view.addEventListener("pointermove", (e) => {
   state.pointer = { clientX: e.clientX, clientY: e.clientY };
   render();
@@ -453,12 +381,12 @@ view.addEventListener("click", (e) => {
     clickProblem(down, e, rect));
 });
 
-function labelKey(visibility) {  // a key that labels the frame without a position
+function labelKey(visibility) {
   return whenIdle(() => saveLabel(visibility, null, null, labelProblem()));
 }
 function toggleHelp() { state.helpShown = !state.helpShown; }
 
-const MOVES = { ArrowLeft: -1, a: -1, ArrowRight: 1, d: 1 };  // the keys that repeat when held
+const MOVES = { ArrowLeft: -1, a: -1, ArrowRight: 1, d: 1 };
 const KEY_ACTIONS = {
   h: toggleHelp,
   "?": toggleHelp,
@@ -483,7 +411,7 @@ addEventListener("keydown", (e) => {
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (!KEY_ACTIONS[key] || (key === "Escape" && !state.helpShown)) return;
   e.preventDefault();
-  if (e.repeat && !(key in MOVES)) return;  // a held key acts once
+  if (e.repeat && !(key in MOVES)) return;
   newInput();
   KEY_ACTIONS[key](KEY_NAMES[key] || (key.length === 1 ? key.toUpperCase() : key));
   render();

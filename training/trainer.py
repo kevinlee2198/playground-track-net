@@ -21,15 +21,8 @@ logger = logging.getLogger(__name__)
 
 
 def ensure_compile_supported(device: torch.device) -> None:
-    """Compile and run a trivial function on ``device`` to check that
-    ``torch.compile`` works here.
-
-    Compilation is lazy, so the probe has to be called: a missing C compiler
+    """Compilation is lazy, so the probe has to be called: a missing C compiler
     only shows up on the first compiled call.
-
-    Raises:
-        RuntimeError: If compiling or running the probe fails, chained from
-            the original error.
     """
 
     def probe(x: torch.Tensor) -> torch.Tensor:
@@ -58,13 +51,6 @@ _PLAIN_TYPES = (str, int, float, bool, type(None))
 
 
 def _check_plain_config(value: object, path: str = "") -> None:
-    """Check that ``value`` holds only dicts with str keys, lists, str, int,
-    float, bool and None, at any depth.
-
-    Raises:
-        ValueError: Naming the key path (e.g. ``data.roots[0]``) and the type
-            of the first value or key that is anything else.
-    """
     if type(value) is dict:
         for key, item in value.items():
             if type(key) is not str:
@@ -113,16 +99,13 @@ class Trainer:
         _check_plain_config(config)
         self.config = config
 
-        # Run length and step logging
         self.max_steps: int | None = config.get("max_steps")
         self.log_every: int = config.get("log_every", 100)
-        if type(self.log_every) is not int or self.log_every <= 0:  # not bool either
+        if type(self.log_every) is not int or self.log_every <= 0:
             raise ValueError(
                 f"log_every must be a positive int, got {self.log_every!r}"
             )
 
-        # Sample mixup on training batches; 0 turns it off. Checked with the
-        # other settings, before the log and checkpoint directories exist.
         self.mixup_alpha: float = config["mixup_alpha"]
         if type(self.mixup_alpha) not in (int, float) or not (
             math.isfinite(self.mixup_alpha) and self.mixup_alpha >= 0
@@ -134,24 +117,20 @@ class Trainer:
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        # Reproducibility
         self._set_seed(config["seed"])
 
-        # Model. Compile in place so state_dict keys stay unprefixed.
+        # Compile in place so state_dict keys stay unprefixed.
         self.model = model.to(self.device)
         if config.get("compile_model", False) and self.device.type == "cuda":
             ensure_compile_supported(self.device)
             self.model.compile()
 
-        # Loss
         self.loss_fn = loss_fn.to(self.device)
 
-        # DataLoaders
         loader_workers = config.get("num_workers", 4)
         use_persistent = (
             config.get("persistent_workers", True) if loader_workers > 0 else False
         )
-        # drop_last: a short final batch would make torch.compile recompile.
         self.train_loader = DataLoader(
             train_dataset,
             batch_size=config["batch_size"],
@@ -176,7 +155,6 @@ class Trainer:
             persistent_workers=use_persistent,
         )
 
-        # Optimizer. weight_decay is decoupled for AdamW and an L2 penalty for Adam.
         optimizer_name = config["optimizer"]
         if optimizer_name not in _OPTIMIZERS:
             raise ValueError(
@@ -189,7 +167,6 @@ class Trainer:
             weight_decay=config["weight_decay"],
         )
 
-        # LR Scheduler
         sched_config = config["lr_schedule"]
         self.scheduler = torch.optim.lr_scheduler.MultiStepLR(
             self.optimizer,
@@ -197,7 +174,6 @@ class Trainer:
             gamma=sched_config["gamma"],
         )
 
-        # Mixed precision
         amp_dtype_str = config.get("amp_dtype", "bfloat16")
         if amp_dtype_str == "bfloat16":
             self.amp_dtype = torch.bfloat16
@@ -209,18 +185,15 @@ class Trainer:
                 "'float32' (float16 needs a GradScaler, which Trainer does not use)"
             )
 
-        # TensorBoard
         self.writer = SummaryWriter(log_dir=experiment_dir(config, "log_dir"))
 
-        # Checkpointing
         self.checkpoint_dir = experiment_dir(config, "checkpoint_dir")
         os.makedirs(self.checkpoint_dir, exist_ok=True)
 
-        # State
         self.current_epoch = 0
         self.global_step = 0
         self.best_f1 = 0.0
-        self.epoch_complete = True  # whether current_epoch ran to its last batch
+        self.epoch_complete = True
 
     def _set_seed(self, seed: int) -> None:
         random.seed(seed)
@@ -233,19 +206,6 @@ class Trainer:
         return self.max_steps is not None and self.global_step >= self.max_steps
 
     def _train_one_epoch(self) -> float:
-        """Run one training epoch. Returns average loss.
-
-        The model must accept ``model(frames, return_logits=True)``. With
-        ``mixup_alpha`` above 0 each batch is mixed by ``mixup_batch`` on the
-        device before the forward pass. Only the forward pass runs under
-        autocast; the loss is computed from float32 logits outside it. Stops
-        early once ``max_steps`` optimizer steps have been taken in total, and
-        sets ``epoch_complete`` to whether every batch of the epoch was
-        trained.
-
-        Raises:
-            FloatingPointError: If the loss at any step is NaN or infinite.
-        """
         self.model.train()
         total_loss = 0.0
         num_batches = 0
@@ -300,12 +260,6 @@ class Trainer:
         return total_loss / max(num_batches, 1)
 
     def _log_step(self, mean_loss: float, steps_per_s: float) -> None:
-        """Log the mean loss and throughput of the steps in the current window.
-
-        The window runs from the last step log to this one, and restarts at
-        each epoch: the first log of an epoch covers only that epoch's steps
-        (and includes the data loader's start-up).
-        """
         self.writer.add_scalar("Loss/train_step", mean_loss, self.global_step)
         if self.device.type == "cuda":
             peak_mib = torch.cuda.max_memory_allocated(self.device) / 2**20
@@ -326,16 +280,9 @@ class Trainer:
 
     @property
     def _unwrapped_model(self) -> nn.Module:
-        """The model without a ``torch.compile`` wrapper, whose state_dict keys
-        carry no ``_orig_mod.`` prefix."""
         return getattr(self.model, "_orig_mod", self.model)
 
     def _save_checkpoint(self, filename: str) -> str:
-        """Save a checkpoint atomically. Returns the file path.
-
-        Writes to ``<path>.tmp`` and renames it over ``path``, so an
-        interrupted save never leaves a truncated checkpoint behind.
-        """
         path = os.path.join(self.checkpoint_dir, filename)
         tmp_path = path + ".tmp"
         torch.save(
@@ -418,12 +365,10 @@ class Trainer:
                 break
             self.current_epoch = epoch + 1
 
-            # Train
             train_start = time.perf_counter()
             train_loss = self._train_one_epoch()
             train_seconds = time.perf_counter() - train_start
 
-            # Validate
             val_start = time.perf_counter()
             val_metrics = evaluate_epoch(
                 self.model,
@@ -434,10 +379,8 @@ class Trainer:
             )
             val_seconds = time.perf_counter() - val_start
 
-            # LR step
             self.scheduler.step()
 
-            # Log to TensorBoard
             self.writer.add_scalar("Loss/train", train_loss, self.current_epoch)
             self.writer.add_scalar(
                 "Metrics/precision",
@@ -475,10 +418,8 @@ class Trainer:
                 val_seconds,
             )
 
-            # Save best checkpoint first, so latest.pt records the updated best_f1
             if val_metrics["f1"] > self.best_f1:
                 self.best_f1 = val_metrics["f1"]
                 self._save_checkpoint("best.pt")
 
-            # Save latest checkpoint
             self._save_checkpoint("latest.pt")

@@ -9,23 +9,22 @@ import numpy as np
 TARGET_WIDTH = 512
 TARGET_HEIGHT = 288
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp"}
+FALLBACK_FPS = 30.0
 
 
 def preprocess_frame(frame: np.ndarray) -> np.ndarray:
-    """Convert an OpenCV BGR frame to RGB (the order the model is trained on),
-    resize to 512x288, normalize to [0,1], return as (C, H, W) float32."""
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     resized = cv2.resize(rgb, (TARGET_WIDTH, TARGET_HEIGHT))
     normalized = resized.astype(np.float32) / 255.0
-    return np.transpose(normalized, (2, 0, 1))  # HWC -> CHW
+    return np.transpose(normalized, (2, 0, 1))
 
 
 class SourceInfo(NamedTuple):
     """What ``infer`` needs to know about a source besides its frames."""
 
-    width: int  # of the source, in pixels
+    width: int
     height: int
-    fps: float  # 30.0 for an image directory or a video that reports none
+    fps: float
 
 
 def read_source_info(source: str | Path) -> SourceInfo:
@@ -35,12 +34,12 @@ def read_source_info(source: str | Path) -> SourceInfo:
     if path.is_dir():
         first = _read_image(_image_files(path)[0])
         h, w = first.shape[:2]
-        return SourceInfo(w, h, 30.0)
+        return SourceInfo(w, h, FALLBACK_FPS)
     cap = _open_video(path)
     try:
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        return SourceInfo(w, h, cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        return SourceInfo(w, h, cap.get(cv2.CAP_PROP_FPS) or FALLBACK_FPS)
     finally:
         cap.release()
 
@@ -69,7 +68,7 @@ class SourceEndedError(ValueError):
         super().__init__(
             f"{source} ended after {decoded} frames, before frame {wanted}"
         )
-        self.decoded = decoded  # the number of frames the source had
+        self.decoded = decoded
 
 
 def read_frames_at(source: str | Path, indices: Sequence[int]) -> list[np.ndarray]:
@@ -145,8 +144,6 @@ def _open_video(path: Path) -> cv2.VideoCapture:
 
 
 def _decode(source: str | Path) -> Generator[np.ndarray, None, None]:
-    """The source's frames as decoded (BGR uint8), one at a time. Checks the
-    source before returning, so a bad one raises at the call."""
     path = Path(source)
     if path.is_dir():
         return (_read_image(image) for image in _image_files(path))
@@ -165,19 +162,6 @@ def _decode_video(cap: cv2.VideoCapture) -> Generator[np.ndarray, None, None]:
 
 
 def extract_frames(source: str) -> tuple[list[np.ndarray], dict]:
-    """Extract and preprocess every frame of a video file or image directory.
-
-    This holds the whole clip in memory: 1.77 MB per frame (float32,
-    3x288x512), so 6.4 GB for two minutes of 30 fps video. ``infer`` reads
-    frames one at a time through ``iter_frames`` instead.
-
-    Args:
-        source: Path to a video file (mp4/avi) or directory of images.
-
-    Returns:
-        Tuple of (list of preprocessed frames as CHW float32 arrays, metadata dict).
-        Metadata contains original_width, original_height, frame_count.
-    """
     source_path = Path(source)
     if source_path.is_dir():
         return _extract_from_directory(source_path)
@@ -207,7 +191,7 @@ def _extract_from_video(video_path: Path) -> tuple[list[np.ndarray], dict]:
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    fps = cap.get(cv2.CAP_PROP_FPS) or FALLBACK_FPS
     metadata = {
         "original_width": w,
         "original_height": h,
@@ -231,22 +215,6 @@ def create_sliding_windows(
     stride: int = 3,
     background: np.ndarray | None = None,
 ) -> list[np.ndarray]:
-    """Create sliding windows of concatenated frames with boundary padding.
-
-    Stride=3 (MIMO): windows are [0,1,2], [3,4,5], etc.
-    At boundaries, pad by duplicating the first/last frame.
-
-    Args:
-        frames: List of preprocessed frames, each shape (C, H, W).
-        window_size: Number of frames per window.
-        stride: Step between window start indices.
-        background: Optional (C, H, W) image appended to every window after
-            its frames, such as the clip's median background frame.
-
-    Returns:
-        List of concatenated frame windows, each shape (C*window_size, H, W),
-        or (C*(window_size + 1), H, W) with a background.
-    """
     n = len(frames)
     if n == 0:
         return []

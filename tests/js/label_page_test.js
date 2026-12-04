@@ -1,7 +1,4 @@
-// Tests of the labelling page's script (labeling/static/page.js), run in a vm
-// context with a stubbed DOM, canvas, image loading, fetch and clock. Run by
-// tests/test_labeling.py:
-//   node tests/js/label_page_test.js labeling/static
+// Usage: node tests/js/label_page_test.js labeling/static
 // Prints {"passed": [names], "failed": [{name, message}]} as JSON.
 "use strict";
 const fs = require("fs");
@@ -15,9 +12,8 @@ const SOURCE = [
   fs.readFileSync(path.join(STATIC, "page.js"), "utf8"),
   ";globalThis.__state = state;",
 ].join("\n");
-const RECT = { left: 0, top: 0, width: 800, height: 450 };  // the view, 5 CSS px per source px
+const RECT = { left: 0, top: 0, width: 800, height: 450 };
 
-// A canvas context that records every call, with the stroke style of the time.
 function context(canvas, calls) {
   return new Proxy({}, {
     get(target, prop) {
@@ -28,15 +24,10 @@ function context(canvas, calls) {
   });
 }
 
-// The page loaded afresh. `frames` and `labels` are what /api/state answers;
-// `image(frame, attempt)` says how the attempt-th load of a frame ends
-// ("load", "fail" or "never"); `respond(request)` answers a change with
-// {status, body}, or "hold" to keep it in flight until release().
 function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr = 1 } = {}) {
   const clock = { now: 1000 };
   const calls = [], requests = [], held = [], loads = {}, imageUrls = [];
   let rafQueue = [];
-  // rect: the view's; barHeight: that of #bar (the legend and status line), along the bottom
   const layout = { rect: { ...RECT }, innerWidth: 800, innerHeight: 480, barHeight: 30 };
   const winListeners = {}, docListeners = {}, cssVars = {};
   function element(id) {
@@ -122,13 +113,10 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
     changes: () => requests.filter((r) => r.method !== "GET"),
     puts: () => requests.filter((r) => r.method === "PUT"),
     putUrls: () => page.puts().map((p) => p.url),
-    // Lets every pending promise, image load and fetch finish (the clock stands still)
     settle: async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); },
     paint: () => { const queue = rafQueue; rafQueue = []; queue.forEach((fn) => fn()); },
-    // Everything pending finishes, then the next animation frame is drawn
     show: async () => { await page.settle(); page.paint(); },
     wait: (ms) => { clock.now += ms; },
-    // The labeller looks at the frame on screen for longer than the minimum
     look: async () => { await page.show(); page.wait(300); },
     pointerDown: (x = 400, y = 225, extra = {}) =>
       els.view.fire("pointerdown", { button: 0, pointerType: "mouse", clientX: x, clientY: y, ...extra }),
@@ -142,7 +130,6 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
     },
     keyUp: (k) => winListeners.keyup({ key: k }),
     fireWindow: (type) => winListeners[type]({}),
-    // The tab is hidden ("hidden") or shown again ("visible")
     setVisibility: (visibility) => {
       document.visibilityState = visibility;
       docListeners.visibilitychange({});
@@ -155,8 +142,6 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
 
 const TESTS = [];
 function test(name, fn) { TESTS.push([name, fn]); }
-
-// Labelling
 
 test("starts at the first unlabelled frame and shows it in the status line", async () => {
   const page = await makePage({ labels: { 0: { visibility: 1, x: 5, y: 5 } } }).start();
@@ -231,7 +216,7 @@ test("the status line names this frame's label in the legend's words", async () 
       2: { visibility: 0, x: null, y: null },
       3: { visibility: 3, x: null, y: null },
     },
-  }).start();  // at frame 4, the first unlabelled
+  }).start();
   const seen = [];
   for (let frame = 4; frame >= 0; frame--) {
     assert.equal(page.state.current, frame);
@@ -258,13 +243,11 @@ test("only the view takes the pointer: a click on the legend or the status line 
   assert.deepEqual(Object.keys(page.docListeners), ["visibilitychange"]);
 });
 
-// A frame takes a label only once it has been on screen for 250 ms
-
 test("a double click labels one frame: the second is too fast for the next", async () => {
   const page = await makePage().start();
   await page.look();
   page.click();
-  await page.show();  // the save returns and the page moves to frame 1, drawn
+  await page.show();
   page.wait(100);
   page.click();
   await page.show();
@@ -279,7 +262,7 @@ test("a click before the next frame is drawn is refused, however late", async ()
   const page = await makePage().start();
   await page.look();
   page.click();
-  await page.settle();  // moved to frame 1, but no animation frame has drawn it
+  await page.settle();
   page.wait(1000);
   page.click();
   await page.settle();
@@ -322,9 +305,6 @@ test("on the last frame, a double click saves once: the clock starts again after
   assert.deepEqual(page.putUrls(), ["/api/labels/0", "/api/labels/0"]);
 });
 
-// Coming back to the window: the click that activates it, or a key at once,
-// labels nothing, however long the frame was on screen before
-
 const RETURNS = {
   "window focus": (page) => { page.fireWindow("blur"); page.wait(60000); page.fireWindow("focus"); },
   "tab shown again": (page) => { page.setVisibility("hidden"); page.wait(60000); page.setVisibility("visible"); },
@@ -353,9 +333,9 @@ for (const [how, comeBack] of Object.entries(RETURNS)) {
     const page = await makePage().start();
     await page.look();
     page.fireWindow("blur");
-    page.pointerDown();  // the activating click's press, delivered first
+    page.pointerDown();
     comeBack(page);
-    await page.look();  // the frame is painted again and on screen long enough
+    await page.look();
     page.pointerUp();
     await page.show();
     assert.equal(page.puts().length, 0);
@@ -380,8 +360,6 @@ for (const [how, comeBack] of Object.entries(RETURNS)) {
   });
 }
 
-// A click is where the button went down and came up
-
 test("a click whose pointer moved up to 2 CSS px is taken, at the release point", async () => {
   const page = await makePage().start();
   await page.look();
@@ -395,10 +373,10 @@ test("a click whose pointer moved more than 2 CSS px is refused", async () => {
   const page = await makePage().start();
   await page.look();
   page.pointerDown(400, 225);
-  page.pointerUp(401.5, 226.5);  // 2.12 px
+  page.pointerUp(401.5, 226.5);
   await page.show();
   page.pointerDown(100, 100);
-  page.pointerUp(400, 300);  // a drag
+  page.pointerUp(400, 300);
   await page.show();
   assert.equal(page.puts().length, 0);
   assert.ok(page.status.includes("Frame 0 NOT saved: the pointer moved during the click"), page.status);
@@ -408,14 +386,14 @@ test("a click during which the view moved or changed size is refused", async () 
   const page = await makePage().start();
   await page.look();
   page.pointerDown(400, 225);
-  page.layout.rect = { left: 0, top: 0, width: 760, height: 427.5 };  // the window was resized
+  page.layout.rect = { left: 0, top: 0, width: 760, height: 427.5 };
   page.fireWindow("resize");
   page.paint();
   page.pointerUp(400, 225);
   await page.show();
   assert.equal(page.puts().length, 0);
   assert.ok(page.status.includes("Frame 0 NOT saved: the page layout changed during the click"), page.status);
-  page.pointerDown(400, 225);  // in the new layout: taken
+  page.pointerDown(400, 225);
   page.pointerUp(400, 225);
   await page.settle();
   assert.deepEqual(page.putUrls(), ["/api/labels/0"]);
@@ -476,8 +454,6 @@ test("a frame whose image failed is loaded again when shown again", async () => 
   assert.deepEqual(page.putUrls(), ["/api/labels/0"]);
 });
 
-// A held key labels one frame
-
 test("holding N labels one frame, not one per auto-repeat", async () => {
   const page = await makePage({ frames: 50 }).start();
   await page.look();
@@ -485,7 +461,7 @@ test("holding N labels one frame, not one per auto-repeat", async () => {
   for (let i = 0; i < 20; i++) {
     await page.show();
     page.wait(33);
-    assert.ok(page.key("n", { repeat: true }));  // handled, so Space does not scroll
+    assert.ok(page.key("n", { repeat: true }));
   }
   await page.settle();
   assert.deepEqual(page.putUrls(), ["/api/labels/0"]);
@@ -509,8 +485,6 @@ test("a held arrow key keeps moving", async () => {
   for (let i = 0; i < 5; i++) page.key("ArrowRight", { repeat: true });
   assert.equal(page.state.current, 6);
 });
-
-// Another tab, or a newer run, has the write token
 
 test("a 409 (another tab or a newer run has taken over) stops the page for good", async () => {
   const page = await makePage({
@@ -550,8 +524,6 @@ test("a clear sends the write token too", async () => {
   assert.ok(page.status.includes("frame 1 has no label to clear"), page.status);
 });
 
-// B, or a frame change, between pointer-down and pointer-up
-
 test("B held at pointer-down and released before pointer-up: refused", async () => {
   const page = await makePage().start();
   page.key("ArrowRight");
@@ -560,7 +532,7 @@ test("B held at pointer-down and released before pointer-up: refused", async () 
   page.paint();
   page.pointerDown();
   page.keyUp("b");
-  await page.look();  // long enough after the release
+  await page.look();
   page.pointerUp();
   await page.show();
   assert.equal(page.puts().length, 0);
@@ -620,8 +592,6 @@ test("a click that did not start on the frame: refused", async () => {
   assert.ok(page.status.includes("did not start on the frame"), page.status);
 });
 
-// Failures of a save
-
 test("a failed save stays, shows the error, and the next click works", async () => {
   let fail = true;
   const page = await makePage({
@@ -662,12 +632,12 @@ test("one change at a time: a key or click while saving is refused, in red", asy
 test("a refusal during a save outlasts the save's result, until the next input", async () => {
   const page = await makePage({ respond: () => "hold" }).start();
   await page.look();
-  page.click();          // a mistaken click on frame 0, still being saved
-  page.key("Backspace"); // undo at once: refused
-  page.key("Backspace"); // the same refusal is listed once
+  page.click();
+  page.key("Backspace");
+  page.key("Backspace");
   page.release();
   await page.show();
-  assert.equal(page.state.current, 1);  // the save went through and moved on
+  assert.equal(page.state.current, 1);
   assert.deepEqual(page.changes().map((c) => c.method), ["PUT"]);
   const refusal = "Backspace on frame 0 NOT done: the last change was still being saved";
   assert.ok(page.status.startsWith(refusal + "   ·   Frame 1 (0–4)"), page.status);
@@ -715,8 +685,6 @@ test("a clear with no answer may have been made", async () => {
     "Frame 0 may not have been cleared (Failed to fetch): reload the page to check"), page.status);
 });
 
-// Drawing
-
 test("this frame's label is drawn as a ring round its position", async () => {
   const page = await makePage().start();
   await page.look();
@@ -728,7 +696,7 @@ test("this frame's label is drawn as a ring round its position", async () => {
   const ring = page.calls.find((c) => c.canvas === "view" && c.call === "arc"
     && c.args[2] === 7 * 5 + 3);
   assert.ok(ring, "no ring drawn");
-  assert.deepEqual(ring.args.slice(0, 2), [400, 225]);  // (79.5 + 0.5) * 5, (44.5 + 0.5) * 5
+  assert.deepEqual(ring.args.slice(0, 2), [400, 225]);
   const stroke = page.calls.find((c) => c.canvas === "view" && c.call === "stroke");
   assert.equal(stroke.strokeStyle, "#3f3");
   page.key("t");
@@ -743,7 +711,7 @@ test("the view's CSS size is its bitmap's, at any device pixel ratio", async () 
   const view = page.els.view;
   assert.deepEqual([view.width, view.height], [1200, 675]);
   assert.deepEqual([view.style.width, view.style.height], ["800px", "450px"]);
-  page.layout.innerWidth = 801;  // 801 / 160 x 1.5 x 160 = 1201.5 device pixels
+  page.layout.innerWidth = 801;
   page.layout.innerHeight = 1000;
   page.fireWindow("resize");
   page.paint();
@@ -754,14 +722,14 @@ test("the view's CSS size is its bitmap's, at any device pixel ratio", async () 
 test("the view fits above the legend and status line, and shrinks when the legend wraps", async () => {
   const page = await makePage().start();
   const view = page.els.view;
-  assert.deepEqual([view.style.width, view.style.height], ["800px", "450px"]);  // 480 - 30
-  assert.equal(page.cssVars["--bar"], "30px");  // the stage, and so the frame, ends above the bar
-  page.layout.barHeight = 65.4;  // a narrower window: the legend takes two lines (at 125%, a fraction)
+  assert.deepEqual([view.style.width, view.style.height], ["800px", "450px"]);
+  assert.equal(page.cssVars["--bar"], "30px");
+  page.layout.barHeight = 65.4;
   page.layout.innerWidth = 760;
   page.fireWindow("resize");
   page.paint();
-  assert.equal(page.cssVars["--bar"], "66px");  // rounded up: the bar covers none of the frame
-  assert.deepEqual([view.width, view.height], [736, 414]);  // min(760 / 160, (480 - 66) / 90) = 4.6
+  assert.equal(page.cssVars["--bar"], "66px");
+  assert.deepEqual([view.width, view.height], [736, 414]);
   assert.deepEqual([view.style.width, view.style.height], ["736px", "414px"]);
 });
 
@@ -786,18 +754,16 @@ test("the magnifier follows the view when the window is resized", async () => {
   page.els.view.fire("pointermove", { clientX: 400, clientY: 225 });
   page.paint();
   const lastMagImage = () => page.calls.filter((c) => c.canvas === "mag" && c.call === "drawImage").at(-1);
-  assert.equal(lastMagImage().args[1], 80 - 20.5);  // u = 400 / 5
+  assert.equal(lastMagImage().args[1], 80 - 20.5);
   page.layout.rect = { left: 0, top: 0, width: 400, height: 225 };
   page.fireWindow("resize");
   page.paint();
-  assert.equal(lastMagImage().args[1], 160 - 20.5);  // u = 400 / 2.5, the same cursor
+  assert.equal(lastMagImage().args[1], 160 - 20.5);
 });
-
-// Keys
 
 test("help, Escape, T, G and modifier keys", async () => {
   const page = await makePage({ labels: { 0: { visibility: 0, x: null, y: null } } }).start();
-  assert.ok(!page.key("Escape"));  // not handled while the help is hidden
+  assert.ok(!page.key("Escape"));
   page.key("h");
   page.paint();
   assert.equal(page.els.help.hidden, false);

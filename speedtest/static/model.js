@@ -1,11 +1,7 @@
-// The V2 U-Net of models/backbone.py in TensorFlow.js, layer for layer. Images
-// are (batch, row, column, channel) here, where PyTorch has (batch, channel,
-// row, column), and the batch is always one. `tf` is passed in, so the code
-// does not depend on how the page loads it.
 const TrackNetJs = (function () {
   "use strict";
 
-  const GROUPS = 8; // GroupNorm(num_groups=8)
+  const GROUPS = 8;
   const EPSILON = 1e-5; // PyTorch's GroupNorm default
 
   // `tensors` is {name: {shape, values}} under PyTorch's parameter names
@@ -23,9 +19,6 @@ const TrackNetJs = (function () {
       return weights[name];
     }
 
-    // GroupNorm of a batch of one: each group's mean and variance over its
-    // channels and every pixel (the biased variance, as PyTorch), repeated
-    // for each channel of the group, then one normalising pass.
     function groupNorm(x, scale, shift) {
       const [, height, width, channels] = x.shape;
       const perGroup = channels / GROUPS;
@@ -38,10 +31,6 @@ const TrackNetJs = (function () {
       return tf.batchNorm(x, mean, variance, shift, scale, EPSILON);
     }
 
-    // Every block below runs in its own tf.tidy, which frees what the block
-    // made on the way as soon as it returns. With forward's tidy the only one,
-    // the pass would hold every intermediate until the end: about 1.2 GB for
-    // V2 at 512x288, which a phone does not give a page.
     function convBlock(x, name) {
       return tf.tidy(() => {
         const y = tf.conv2d(x, weight(`${name}.conv.weight`), 1, "same");
@@ -63,7 +52,7 @@ const TrackNetJs = (function () {
         const size = [skip.shape[1], skip.shape[2]];
         const joined = tf.tidy(() => tf.concat([tf.image.resizeBilinear(x, size, false, true), skip], 3));
         const first = convBlock(joined, `${name}.conv1`);
-        tf.dispose(joined); // the widest tensor of the pass
+        tf.dispose(joined);
         return convBlock(first, `${name}.conv2`);
       });
     }

@@ -7,20 +7,17 @@
 <style>
   html, body { margin: 0; height: 100%; background: #111; color: #ddd; user-select: none;
     font: 14px system-ui, sans-serif; overflow: hidden; }
-  /* The frame fills what #bar (legend and status line) leaves: page.js sets --bar */
   #stage { position: absolute; inset: 0 0 var(--bar, 60px) 0; display: flex;
     align-items: center; justify-content: center; }
   #view { display: block; cursor: crosshair; }
   #mag { position: fixed; top: 8px; right: 8px; width: 328px; height: 328px;
     border: 1px solid #888; background: #222; pointer-events: none; }
-  /* Not selectable, so that a Shift+click on the frame cannot select text here */
   #bar { position: fixed; left: 0; right: 0; bottom: 0; background: #222; }
   #legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 22px;
     padding: 5px 10px 4px; border-bottom: 1px solid #3a3a3a; color: #eee; }
   #legend > span { white-space: nowrap; }
   #legend .keys { display: flex; flex-wrap: wrap; gap: 2px 14px; color: #aaa; font-size: 13px; }
   kbd { font: inherit; background: #333; border: 1px solid #555; border-radius: 3px; padding: 0 4px; }
-  /* The ring drawn round a label on the frame: RING_COLOURS in page.js */
   .ring { display: inline-block; width: 8px; height: 8px; border: 2px solid; border-radius: 50%;
     margin: 0 3px; vertical-align: -1px; }
   .ring.ball { border-color: #3f3; }

@@ -1,5 +1,3 @@
-"""Ball-position label loading for the CSV layouts used by our datasets."""
-
 from __future__ import annotations
 
 import csv
@@ -10,7 +8,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-# Column names for (frame, visibility, x, y), keyed by layout. Extra columns are ignored.
 _LAYOUTS: dict[str, tuple[str, str, str, str]] = {
     "internal": ("Frame", "Visibility", "X", "Y"),
     "tennis": ("file name", "visibility", "x-coordinate", "y-coordinate"),
@@ -19,9 +16,9 @@ _LAYOUTS: dict[str, tuple[str, str, str, str]] = {
 
 @dataclass(frozen=True)
 class Label:
-    frame: int  # frame id; for the tennis layout, int(stem of "file name")
+    frame: int
     visible: bool
-    x: float  # source-video pixels; 0.0 when not visible
+    x: float
     y: float
 
 
@@ -87,7 +84,6 @@ def visibility_counts(path: str | Path) -> dict[int, int]:
 def _open_label_csv(
     path: Path,
 ) -> Iterator[tuple[csv.DictReader, tuple[str, str, str, str]]]:
-    """Open a label CSV; yield its row reader and the detected layout's columns."""
     with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         yield reader, _detect_columns(reader.fieldnames, path)
@@ -107,8 +103,6 @@ def _detect_columns(
 
 
 def _parse_coord(value: str | None) -> float | None:
-    """Return the coordinate as a float, or None if it is empty, NaN, infinite
-    or non-numeric."""
     try:
         coord = float(value or "")
     except ValueError:

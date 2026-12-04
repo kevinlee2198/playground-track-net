@@ -1,7 +1,3 @@
-"""The browser speed test: weight packs (speedtest/pack.py) and, through Node,
-the page's pure functions, its network's numbers against PyTorch's, and its
-script in a stubbed browser (speedtest/static/)."""
-
 import base64
 import json
 import shutil
@@ -20,8 +16,6 @@ STATIC = REPO / "speedtest" / "static"
 JS_TESTS = REPO / "tests" / "js" / "speedtest_test.js"
 PAGE_TESTS = REPO / "tests" / "js" / "speedtest_page_test.js"
 
-# Small enough to be quick, and the height and width differ and are not
-# multiples of the reference stride's double, so a swapped axis shows.
 HEIGHT, WIDTH = 48, 80
 SMALL = {"t8": 8, "t16": 16}
 
@@ -29,7 +23,6 @@ SMALL = {"t8": 8, "t16": 16}
 @pytest.fixture(scope="module")
 def small_pack(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict]:
     out = tmp_path_factory.mktemp("pack")
-    # 100,000 bytes cuts t8 (about 640 KB) in seven and t16 in 26.
     manifest = pack.write_pack(
         out, variants=SMALL, height=HEIGHT, width=WIDTH, chunk_bytes=100_000
     )
@@ -50,10 +43,9 @@ class TestBaseChannels:
         narrow = UNetBackbone(base_channels=32).state_dict()
         assert wide.keys() == narrow.keys()
         for name, tensor in narrow.items():
-            # Every channel count halves; kernel sides and the 3 heatmaps stay.
             expected = [side // 2 if side > 3 else side for side in wide[name].shape]
             if name == "down1.conv1.conv.weight":
-                expected[1] = 9  # the input still has 9 channels
+                expected[1] = 9
             assert list(tensor.shape) == expected, name
 
     def test_narrower_model_runs(self):
@@ -94,8 +86,6 @@ class TestRandomModel:
         assert not torch.equal(a.head.weight, b.head.weight)
 
     def test_no_parameter_is_left_at_its_initial_constant(self):
-        """A page that dropped a scale, a shift or the head's bias must change
-        the output, so none of them may be all ones or all zeros."""
         model = pack.random_model(8, seed=0)
         for name, tensor in model.state_dict().items():
             assert tensor.unique().numel() > 1, name
@@ -144,25 +134,22 @@ class TestReference:
                     i += 1
 
     def test_the_reference_is_not_flat(self):
-        """A reference near one value everywhere would pass a wrong network."""
         reference = pack.reference_output(pack.random_model(8, seed=0), HEIGHT, WIDTH)
         assert max(reference) - min(reference) > 0.1
 
 
 class TestConvMacs:
     def test_counts_every_convolution(self):
-        # One level at full size, by hand, for base width 8 on a 16x16 input:
-        # kernel values times output pixels, per convolution.
         full, half, quarter, eighth = 16 * 16, 8 * 8, 4 * 4, 2 * 2
         expected = (
-            (9 * 8 * 9 + 8 * 8 * 9) * full  # down1
-            + (8 * 16 * 9 + 16 * 16 * 9) * half  # down2
-            + (16 * 32 * 9 + 32 * 32 * 9) * quarter  # down3
-            + (32 * 64 * 9 + 2 * 64 * 64 * 9) * eighth  # bottleneck
-            + (96 * 32 * 9 + 32 * 32 * 9) * quarter  # up1
-            + (48 * 16 * 9 + 16 * 16 * 9) * half  # up2
-            + (24 * 8 * 9 + 8 * 8 * 9) * full  # up3
-            + 8 * 3 * full  # head, 1x1
+            (9 * 8 * 9 + 8 * 8 * 9) * full
+            + (8 * 16 * 9 + 16 * 16 * 9) * half
+            + (16 * 32 * 9 + 32 * 32 * 9) * quarter
+            + (32 * 64 * 9 + 2 * 64 * 64 * 9) * eighth
+            + (96 * 32 * 9 + 32 * 32 * 9) * quarter
+            + (48 * 16 * 9 + 16 * 16 * 9) * half
+            + (24 * 8 * 9 + 8 * 8 * 9) * full
+            + 8 * 3 * full
         )
         assert pack.conv_macs(UNetBackbone(base_channels=8), 16, 16) == expected
 
@@ -221,15 +208,11 @@ class TestWritePack:
                     base64.b64decode(content, validate=True)
                     == (out / binary_name).read_bytes()
                 )
-            # Everything but the file names is the binary pack's.
             assert {**encoded, "files": binary["files"]} == binary
 
     def test_default_variants_are_v2_and_two_narrower(self):
-        # In this order: the page runs them as listed and must start small.
         assert list(pack.VARIANTS.items()) == [("w16", 16), ("w32", 32), ("v2", 64)]
         assert (pack.HEIGHT, pack.WIDTH, pack.IN_CHANNELS) == (288, 512, 9)
-        # A published page takes files of at most 32 MiB, and as base64 text a
-        # weight file is a third larger than its bytes.
         assert pack.CHUNK_BYTES * 4 / 3 <= 32 * 1024 * 1024
 
     @pytest.mark.parametrize(
@@ -257,9 +240,6 @@ class TestWritePack:
         pack.main(["--out", str(tmp_path / "p"), "--seed", "5", *flags])
         assert calls == [(tmp_path / "p", 5, base64_text)]
         assert "v2: 40.6 MB in 2 files, 101.4 GMACs" in capsys.readouterr().err
-
-
-# ---- The page's JavaScript, in Node ---------------------------------------
 
 
 @pytest.fixture(scope="module")
@@ -294,7 +274,6 @@ def js_results(
             "height": 5,
             "width": 7,
             "channels": 9,
-            # (channel, row, column) -> (row, column, channel)
             "values": pack.fixed_input(5, 7, 9)[0]
             .transpose(1, 2, 0)
             .flatten()
@@ -311,7 +290,6 @@ def js_results(
             },
             {"name": "head.bias", "index": 2, "value": state["head.bias"][2].item()},
         ],
-        # (heatmap, row, column) -> (row, column, heatmap)
         "output": heatmaps.permute(1, 2, 0).flatten().tolist(),
     }
     path = tmp_path_factory.mktemp("js") / "fixture.json"
@@ -331,15 +309,11 @@ def failures(results: dict) -> str:
 
 
 def test_page_javascript(js_results: dict):
-    """tests/js/speedtest_test.js: pack_math.js, and model.js run on a stand-in
-    for TensorFlow.js that computes, against PyTorch's output."""
     assert not js_results["failed"], failures(js_results)
     assert len(js_results["passed"]) >= 13
 
 
 def test_page_script_in_a_stubbed_browser(node: str):
-    """tests/js/speedtest_page_test.js: bench.js with a fake clock, DOM,
-    TensorFlow.js, network and store (see its cases for what each checks)."""
     done = subprocess.run(
         [node, str(PAGE_TESTS), str(STATIC)],
         capture_output=True,
@@ -363,8 +337,6 @@ def test_page_loads_its_scripts_in_order_with_pinned_libraries():
         "bench.js",
     ]
     assert page.count('integrity="sha384-') == 2
-    # A published page must be a whole document, and one that hides what
-    # bench.js marks `hidden`.
     assert page.startswith("<!DOCTYPE html>")
     assert page.rstrip().endswith("</html>")
     assert "[hidden] { display: none !important; }" in page

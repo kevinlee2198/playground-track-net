@@ -1,6 +1,3 @@
-"""The test split is held out: evaluate, check-data and the analysis scripts
-reach it only with ``--final``."""
-
 import json
 import shutil
 import subprocess
@@ -92,20 +89,18 @@ def test_check_data_builds_test_split_only_with_final(
         _run_main(monkeypatch, *args)
     splits = {p.name.split("_")[0] for p in out.iterdir()}
     assert splits == ({"train", "val", "test"} if final else {"train", "val"})
-    assert ("test: 1 clips" in caplog.text) == final  # logged when the split is built
+    assert ("test: 1 clips" in caplog.text) == final
     skipped = "test: held out until the model is final, skipped"
     assert (skipped in caplog.text) == (not final)
 
 
-class _ReachedInference(Exception):
-    """Raised in place of running inference: the held-out check let infer run."""
+class _ReachedInference(Exception): ...
 
 
 def _infer(monkeypatch, video: Path, *extra: str) -> None:
     def reached(args):
         raise _ReachedInference
 
-    # run_inference is the first thing to open the video or load the model.
     monkeypatch.setattr("main.run_inference", reached)
     args = ["infer", "--video", str(video), "--model", "m.pt", "--output", "o.csv"]
     _run_main(monkeypatch, *args, *extra)
@@ -191,8 +186,8 @@ def _clip(group: str) -> Clip:
         ("val", "game10", ("val",), True),
         ("val", "Test/match1", ("val",), True),
         ("train", "Test/match2", ("train",), True),
-        ("train", "game8", ("val",), False),  # train is not being built
-        ("test", "game9", ("test",), False),  # where it belongs
+        ("train", "game8", ("val",), False),
+        ("test", "game9", ("test",), False),
         ("train", "game1", ("train",), False),
         ("train", "Professional/match1", ("train",), False),
     ],
@@ -205,12 +200,10 @@ def test_held_out_groups_stay_out_of_train_and_val(split, group, built, refused)
             require_held_out_in_test(splits, built, final=False)
     else:
         require_held_out_in_test(splits, built, final=False)
-    require_held_out_in_test(splits, built, final=True)  # the owner's call
+    require_held_out_in_test(splits, built, final=True)
 
 
 def _with_game8_in_train(tennis_root) -> None:
-    """A held-out game the config leaves out of test_groups: split_clips puts it
-    in train."""
     shutil.copytree(tennis_root / "game3", tennis_root / "game8")
 
 
@@ -248,7 +241,7 @@ def test_check_data_refuses_held_out_game_in_train_without_final(
 def test_prediction_offset_refuses_held_out_game_in_train(tennis_root, tmp_path):
     _with_game8_in_train(tennis_root)
     config_path = _config_file(tennis_root, tmp_path)
-    weights = str(tmp_path / "w.pt")  # never loaded
+    weights = str(tmp_path / "w.pt")
     result = _run_script(
         "prediction_offset.py", str(config_path), weights, "train", "5"
     )

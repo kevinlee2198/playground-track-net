@@ -1,5 +1,3 @@
-"""The labelling page's local HTTP server (standard library only)."""
-
 from __future__ import annotations
 
 import errno
@@ -18,17 +16,15 @@ from labeling.files import exclusive_lock
 from labeling.frames import FrameSet, prepare_frames, record_before_decoding
 from labeling.store import HandLabel, LabelStore, check_frame, check_source
 
-# The page can change the labels, so it is never served beyond this machine
 HOST = "127.0.0.1"
 STATIC = Path(__file__).with_name("static")
-PAGES = {  # path: (file in STATIC, media type)
+PAGES = {
     "/": ("index.html", "text/html"),
     "/label_math.js": ("label_math.js", "text/javascript"),
     "/page.js": ("page.js", "text/javascript"),
 }
-MAX_BODY = 1024  # bytes: a label is under 60
+MAX_BODY_BYTES = 1024
 IMAGE_TYPES = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".bmp": "bmp"}
-# Every change carries the write token of the page that sent it
 TOKEN_HEADER = "X-Label-Write-Token"
 TAKEN_OVER = b"another tab or a newer run has taken over: reload this page\n"
 
@@ -40,12 +36,10 @@ def allowed_hosts(port: int) -> tuple[str, ...]:
     return (*hosts, "localhost", "127.0.0.1") if port == 80 else hosts
 
 
-class NotFound(Exception):
-    """A request for a path the server does not have (a ValueError is a bad request)."""
+class NotFound(Exception): ...
 
 
-class TakenOver(Exception):
-    """A change sent with a write token that is not the latest one issued."""
+class TakenOver(Exception): ...
 
 
 class LabelServer(ThreadingHTTPServer):
@@ -58,8 +52,6 @@ class LabelServer(ThreadingHTTPServer):
     earlier, or a page of an earlier run (perhaps of another clip), gets 409.
     """
 
-    # Handler threads do not hold up Ctrl-C (a browser keeps idle connections
-    # open); LabelStore.close waits for a change being written instead
     daemon_threads = True
     frames: FrameSet
     store: LabelStore
@@ -74,39 +66,33 @@ class LabelServer(ThreadingHTTPServer):
                 f"port {port} on {HOST} is in use, by another label run or another "
                 "program: pass another --port"
             ) from None
-        # Part of every frame URL, so a browser never shows a cached frame of
-        # another run; not a write token
         self.run_id = secrets.token_hex(8)
-        self.write_token = secrets.token_hex(16)  # none issued yet: no page has it
-        # Held while a token is issued with the labels it goes with, and while
-        # a change is checked and made, so that no change lands unseen
+        self.write_token = secrets.token_hex(16)
         self._writer = threading.Lock()
 
     def attach(self, frames: FrameSet, store: LabelStore) -> None:
         self.frames, self.store = frames, store
 
     def issue_token(self) -> tuple[str, dict[int, HandLabel]]:
-        """A new write token, voiding the last, and the labels as they are now."""
         with self._writer:
             self.write_token = secrets.token_hex(16)
             return self.write_token, self.store.labels
 
     @contextmanager
     def as_writer(self, token: str | None) -> Iterator[None]:
-        """Run the block, a change, only for the holder of the latest token."""
         with self._writer:
             if token != self.write_token:
                 raise TakenOver
             yield
 
     def handle_error(self, request, client_address) -> None:
-        if not isinstance(sys.exc_info()[1], ConnectionError):  # a cancelled preload
+        if not isinstance(sys.exc_info()[1], ConnectionError):
             super().handle_error(request, client_address)
 
 
 class _Handler(BaseHTTPRequestHandler):
     server: LabelServer
-    timeout = 30  # seconds: a client that stalls longer loses its connection
+    timeout = 30
 
     def do_GET(self) -> None:
         self._answer(self._get)
@@ -125,15 +111,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found\n")
         except TakenOver:
             self._send(409, TAKEN_OVER)
-        except ValueError as e:  # nothing was written
+        except ValueError as e:
             self._send(400, f"{e}\n".encode())
-        except ConnectionError:  # the client has gone: nobody to answer
+        except ConnectionError:
             raise
-        except OSError as e:  # a file could not be read or written; nothing changed
+        except OSError as e:
             self._send(500, f"{e}\n".encode())
 
     def _check_host(self) -> None:
-        """Refuse a page of another site that reaches this port by DNS rebinding."""
         allowed = allowed_hosts(self.server.server_address[1])
         if self.headers.get("Host") not in allowed:
             raise ValueError(f"the Host header must be {' or '.join(allowed)}")
@@ -145,7 +130,7 @@ class _Handler(BaseHTTPRequestHandler):
             name, kind = PAGES[path]
             self._send(200, (STATIC / name).read_bytes(), f"{kind}; charset=utf-8")
         elif path == "/api/state":
-            token, labels = self.server.issue_token()  # labels: never changed
+            token, labels = self.server.issue_token()
             state = {
                 "frames": len(frames.paths),
                 "width": frames.width,
@@ -172,11 +157,11 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             raise ValueError("a Content-Length header is required") from None
-        if not 0 < length <= MAX_BODY:
-            raise ValueError(f"the body must be 1-{MAX_BODY} bytes, not {length}")
+        if not 0 < length <= MAX_BODY_BYTES:
+            raise ValueError(f"the body must be 1-{MAX_BODY_BYTES} bytes, not {length}")
         try:
             body = json.loads(self.rfile.read(length))
-        except ValueError as e:  # bad UTF-8 or bad JSON
+        except ValueError as e:
             raise ValueError(f"the body is not JSON: {e}") from None
         if not isinstance(body, dict) or not set(body) <= {"visibility", "x", "y"}:
             raise ValueError('the body must be {"visibility": v, "x": x, "y": y}')
@@ -192,7 +177,6 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json({"deleted": frame})
 
     def _label_frame(self) -> int:
-        """The frame a change is for."""
         match = re.fullmatch(r"/api/labels/(\d+)", urlsplit(self.path).path)
         if match is None:
             raise NotFound
@@ -216,7 +200,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
-        if isinstance(code, int) and code >= 400:  # errors only, not every frame
+        if isinstance(code, int) and code >= 400:
             super().log_request(code, size)
 
 
@@ -259,7 +243,7 @@ def run_label_tool(
             except KeyboardInterrupt:
                 pass
             finally:
-                store.close()  # waits for a change being written
+                store.close()
     finally:
         server.server_close()
     print("Stopped; every label the page reported saved is in the CSV.")

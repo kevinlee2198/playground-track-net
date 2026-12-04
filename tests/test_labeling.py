@@ -1,6 +1,3 @@
-"""The hand-labelling tool: frame preparation, the label store, the HTTP API, the
-``label`` subcommand and the page's JavaScript (through Node)."""
-
 import errno
 import http.client
 import json
@@ -29,9 +26,9 @@ from labeling.server import TAKEN_OVER, TOKEN_HEADER, allowed_hosts
 from labeling.store import check_label
 from tests.conftest import CLIP_SIZE, write_moving_square_clip
 
-WIDTH, HEIGHT = CLIP_SIZE  # 160x90
+WIDTH, HEIGHT = CLIP_SIZE
 HEADER = "Frame,Visibility,X,Y\n"
-SOURCE = {"kind": "test", "name": "clip"}  # a source record for stores made directly
+SOURCE = {"kind": "test", "name": "clip"}
 STATIC = Path(__file__).parents[1] / "labeling" / "static"
 
 
@@ -55,9 +52,6 @@ def video(tmp_path: Path) -> Path:
     return write_moving_square_clip(tmp_path / "clip.mp4", 10)
 
 
-# Frame preparation
-
-
 def test_video_is_decoded_in_order_to_numbered_jpegs(video: Path, tmp_path: Path):
     frames = prepare_frames(video, tmp_path / "f")
     reference = decoded_frames(video)
@@ -67,8 +61,6 @@ def test_video_is_decoded_in_order_to_numbered_jpegs(video: Path, tmp_path: Path
     for i, path in enumerate(frames.paths):
         image = cv2.imread(str(path))
         assert image is not None and image.shape == (HEIGHT, WIDTH, 3)
-        # Frame i is the i-th frame that decodes: closest to it, and close (JPEG
-        # of the noisy scene costs about 4 grey levels on average)
         distances = [mean_difference(image, ref) for ref in reference]
         assert int(np.argmin(distances)) == i
         assert distances[i] < 6.0
@@ -199,9 +191,8 @@ def rename_frames(directory: Path, names: list[str]) -> None:
 @pytest.mark.parametrize(
     "names",
     [
-        ["1.png", "2.png", "3.png", "10.png", "11.png"],  # name order 1, 10, 11, 2, 3
-        ["01.png", "1.png", "2.png", "3.png", "4.png"],  # 01 and 1 are one number
-        # One prefix and a trailing number: name order 1, 10, 11, 2, 3
+        ["1.png", "2.png", "3.png", "10.png", "11.png"],
+        ["01.png", "1.png", "2.png", "3.png", "4.png"],
         ["frame_1.png", "frame_2.png", "frame_3.png", "frame_10.png", "frame_11.png"],
     ],
 )
@@ -217,7 +208,7 @@ def test_numbered_names_out_of_numeric_order_are_refused(tmp_path: Path, names):
     [
         ["0.png", "1.png", "2.png", "3.png", "9.png"],
         ["a.png", "b.png", "c.png", "d.png", "e.png"],
-        ["1.png", "10.png", "2.png", "3.png", "x.png"],  # not all numbers: name order
+        ["1.png", "10.png", "2.png", "3.png", "x.png"],
         [
             "frame_01.png",
             "frame_02.png",
@@ -225,7 +216,7 @@ def test_numbered_names_out_of_numeric_order_are_refused(tmp_path: Path, names):
             "frame_04.png",
             "frame_10.png",
         ],
-        ["a1.png", "a10.png", "b2.png", "b3.png", "c4.png"],  # prefixes differ
+        ["a1.png", "a10.png", "b2.png", "b3.png", "c4.png"],
     ],
 )
 def test_other_names_are_taken_in_name_order(tmp_path: Path, names):
@@ -249,9 +240,6 @@ def test_record_differences_names_each_key_and_the_first_file():
     assert record_differences(then, {"kind": "video", "name": "a.mp4"}) == [
         "kind was 'directory', is 'video'"
     ]
-
-
-# Label store
 
 
 def make_store(tmp_path: Path, name: str = "labels.csv", source=SOURCE) -> LabelStore:
@@ -294,7 +282,7 @@ def test_store_resumes_and_replaces_and_deletes(tmp_path: Path):
     assert resumed.labels == store.labels
     resumed.set(4, HandLabel(2, 7, 8))
     resumed.delete(1)
-    resumed.delete(9)  # not labelled: nothing to do
+    resumed.delete(9)
     assert resumed.path.read_text() == HEADER + "4,2,7.00,8.00\n"
 
 
@@ -331,11 +319,11 @@ def test_store_writes_through_a_temporary_file_and_os_replace(
     assert store.path.read_text() == before + "1,1,2.00,2.00\n"
     assert sorted(store.labels) == [0, 1]
     names = sorted(p.name for p in tmp_path.iterdir())
-    assert names == ["labels.csv", "labels.csv.source.json"]  # no temp left
+    assert names == ["labels.csv", "labels.csv.source.json"]
 
 
 def test_new_csv_is_0644_and_an_existing_one_keeps_its_mode(tmp_path: Path):
-    old_umask = os.umask(0o077)  # as strict as mkstemp's own 0600
+    old_umask = os.umask(0o077)
     try:
         store = make_store(tmp_path)
     finally:
@@ -388,7 +376,7 @@ def test_close_waits_for_a_change_being_written(tmp_path: Path, monkeypatch):
     closer = threading.Thread(target=store.close)
     closer.start()
     closer.join(0.2)
-    assert closer.is_alive()  # still waiting for the write
+    assert closer.is_alive()
     finish.set()
     writer.join(5)
     closer.join(5)
@@ -396,8 +384,6 @@ def test_close_waits_for_a_change_being_written(tmp_path: Path, monkeypatch):
     assert store.path.read_text() == HEADER + "3,0,,\n"
 
 
-# Every rule of a label; the CSV and HTTP tables below check only that each path
-# applies them, plus what is particular to that path
 @pytest.mark.parametrize(
     ("frame", "visibility", "x", "y", "message"),
     [
@@ -416,7 +402,7 @@ def test_close_waits_for_a_change_being_written(tmp_path: Path, monkeypatch):
         (0, 1, 3, 89.5, "needs y in 0-89"),
         (0, 1, float("nan"), 3, "needs x"),
         (0, 1, float("inf"), 3, "needs x"),
-        (0, 1, 10**400, 3, "needs x"),  # too large for a float
+        (0, 1, 10**400, 3, "needs x"),
         (0, 1, "1", 3, "needs x"),
         (0, 1, True, 3, "needs x"),
         (0, 0, 3, None, "takes no coordinates"),
@@ -435,7 +421,7 @@ def test_check_label_rejects(frame: int, visibility, x, y, message: str):
         ("", "line 1: header"),
         (HEADER + "0,1,5,5\n10,0,,\n", "line 3: frame 10 is outside"),
         (HEADER + "0,1,5,5\n0,0,,\n", "line 3: duplicate frame 0"),
-        (HEADER + "0,1,,\n", "line 2: visibility 1 needs x"),  # empty field: None
+        (HEADER + "0,1,,\n", "line 2: visibility 1 needs x"),
         (HEADER + "zero,1,5,5\n", "line 2: invalid literal"),
         (HEADER + "0,1,five,5\n", "line 2: could not convert"),
         (HEADER + "0,1,5\n", "line 2: 3 fields"),
@@ -518,9 +504,6 @@ def test_csv_of_a_directory_is_not_resumed_on_other_frames(
         resume_on(source, out)
 
 
-# HTTP API
-
-
 @pytest.fixture
 def server(tmp_path: Path):
     frames = prepare_frames(write_moving_square_clip(tmp_path / "pngs", 5), None)
@@ -550,9 +533,6 @@ def request(
     body: object = None,
     headers: dict | None = None,
 ) -> tuple[int, http.client.HTTPResponse, bytes]:
-    """Send a request with ``body`` as JSON (bytes as they are), and the
-    server's latest write token in TOKEN_HEADER unless ``headers`` say otherwise
-    (None: no such header)."""
     conn = connect(srv)
     try:
         if body is None or isinstance(body, bytes):
@@ -586,7 +566,6 @@ def test_state_lists_size_and_labels(server: LabelServer):
 
 
 def page_token(srv: LabelServer) -> str:
-    """The write token a page gets when it loads."""
     return json.loads(request(srv, "GET", "/api/state")[2])["write_token"]
 
 
@@ -596,7 +575,7 @@ def test_each_state_request_issues_a_write_token_and_voids_the_last(
     first = page_token(server)
     put = {"visibility": 0}
     assert request(server, "PUT", "/api/labels/0", put, {TOKEN_HEADER: first})[0] == 200
-    second = page_token(server)  # another tab loads the page
+    second = page_token(server)
     assert second != first
     before = server.store.path.read_bytes()
     for method, body in [("PUT", put), ("DELETE", None)]:
@@ -644,16 +623,10 @@ def test_page_and_scripts_are_served(server: LabelServer):
 
 
 def _squashed(html: str) -> str:
-    """The text of `html` without its tags and white space, so that markup and
-    spacing do not count when comparing wording."""
     return re.sub(r"<[^>]+>|\s", "", html)
 
 
 def test_legend_help_and_status_line_name_each_choice_alike(server: LabelServer):
-    """Each label choice has its key and the same words in the legend below the
-    frame, in the help and in the status line (VISIBILITY_NAMES in page.js),
-    and the legend's rings have the colours page.js draws labels in
-    (RING_COLOURS)."""
     page = request(server, "GET", "/")[2].decode()
     legend = _squashed(
         page[page.index('<div id="legend">') : page.index('<div id="status">')]
@@ -853,7 +826,7 @@ def test_write_error_is_500_with_its_message_and_changes_nothing(
     else:
         if os.geteuid() == 0:
             pytest.skip("root can write to a read-only directory")
-        tmp_path.chmod(0o500)  # mkstemp fails
+        tmp_path.chmod(0o500)
         expected = "Permission denied"
     try:
         for method, path, body in [
@@ -903,9 +876,6 @@ def test_closed_store_answers_500(server: LabelServer):
     assert server.store.path.read_text() == HEADER
 
 
-# The label subcommand
-
-
 def test_label_arguments_have_defaults():
     args = main.build_parser().parse_args(["label", "--video", "v.mp4", "--out", "l"])
     assert (args.video, args.out, args.frames_dir, args.port, args.final) == (
@@ -929,11 +899,10 @@ def test_main_label_prepares_frames_serves_and_stops_on_ctrl_c(
 
     def fake_serve_forever(self):
         served.append(self)
-        # The lock is held while serving
         with pytest.raises(OSError, match="in use by another label run"):
             with exclusive_lock(self.store.path):
                 pass
-        raise KeyboardInterrupt  # as Ctrl-C does
+        raise KeyboardInterrupt
 
     monkeypatch.setattr(LabelServer, "serve_forever", fake_serve_forever)
     out = tmp_path / "labels" / "clip.csv"
@@ -942,7 +911,7 @@ def test_main_label_prepares_frames_serves_and_stops_on_ctrl_c(
     (srv,) = served
     host, port = srv.server_address[:2]
     assert host == "127.0.0.1"
-    assert srv.socket.fileno() == -1  # closed
+    assert srv.socket.fileno() == -1
     printed = capsys.readouterr().out
     assert f"http://localhost:{port}/ or http://127.0.0.1:{port}/" in printed
     assert "10 frames of 160x90, 0 labelled" in printed
@@ -952,9 +921,9 @@ def test_main_label_prepares_frames_serves_and_stops_on_ctrl_c(
     assert json.loads((tmp_path / "labels" / "clip.csv.source.json").read_text())[
         "name"
     ] == ("clip.mp4")
-    with pytest.raises(OSError, match="stopping"):  # the store refuses changes now
+    with pytest.raises(OSError, match="stopping"):
         srv.store.set(0, HandLabel(0, None, None))
-    with exclusive_lock(out):  # released
+    with exclusive_lock(out):
         pass
 
 
@@ -1041,7 +1010,7 @@ def test_label_refuses_a_csv_of_other_frames_before_decoding(
             )
         message = str(exit_info.value.code)
         assert message.startswith(f"label: {out} labels other frames (bytes was")
-        assert sorted(tmp_path.iterdir()) == before  # nothing decoded or written
+        assert sorted(tmp_path.iterdir()) == before
     assert out.read_text() == HEADER
 
 
@@ -1061,7 +1030,7 @@ def test_label_refuses_a_directory_csv_of_other_frames_before_writing(
     with pytest.raises(SystemExit) as exit_info:
         run_label(monkeypatch, "--video", str(source), "--out", str(out), "--port", "0")
     assert "labels other frames (count was 5, is 4" in str(exit_info.value.code)
-    assert not sibling.exists()  # refused before the lock was taken
+    assert not sibling.exists()
 
 
 @pytest.mark.parametrize(
@@ -1082,7 +1051,7 @@ def test_label_refuses_held_out_video_without_final(
     message = str(exit_info.value.code)
     assert message.startswith("label: ")
     assert "held-out test data" in message and "--final" in message
-    assert not (tmp_path / "out").exists()  # nothing written, not even the lock
+    assert not (tmp_path / "out").exists()
 
 
 def test_label_takes_held_out_video_with_final(monkeypatch, tmp_path: Path):
@@ -1093,12 +1062,9 @@ def test_label_takes_held_out_video_with_final(monkeypatch, tmp_path: Path):
     assert calls == [(video, "o.csv", None, 8765)]
 
 
-# The page's JavaScript
-
 MATH_SCRIPT = """
 const M = require(process.argv[1]);
 const scales = [0.25, 0.5, 0.7111, 1, 1.5, 3];
-// The centre of source pixel (10, 20) is 10.5, 20.5 source pixels from the edges
 const centre = scales.map((s) => [
   M.clickToLabel(37 + 10.5 * s, 37, 160 * s, 160),
   M.clickToLabel(12 + 20.5 * s, 12, 90 * s, 90),
@@ -1149,10 +1115,10 @@ def test_click_on_a_pixel_centre_labels_that_pixel_at_any_scale(js: dict):
 
 
 def test_click_maps_through_pixel_centres_and_is_clamped(js: dict):
-    assert js["leftEdge"] == 0  # u = 0 is x = -0.5, clamped to the first centre
-    assert js["rightEdge"] == 159  # u = 160 is x = 159.5, clamped to the last
+    assert js["leftEdge"] == 0
+    assert js["rightEdge"] == 159
     assert js["beyond"] == [0, 159]
-    assert js["pixelEdge"] == 9.5  # the edge between pixels 9 and 10
+    assert js["pixelEdge"] == 9.5
     assert js["rounded"] == 9.62
     assert js["edge"] == 80
 
@@ -1167,8 +1133,6 @@ def test_clamp_and_first_unlabelled(js: dict):
 
 
 def test_page_script_in_a_stubbed_browser(node: str):
-    """tests/js/label_page_test.js: the page's input, timing, saving and drawing
-    rules, with a fake clock (see its cases for what each checks)."""
     results = run_node(node, str(PAGE_TESTS), str(STATIC))
     failures = "\n\n".join(f"{f['name']}:\n{f['message']}" for f in results["failed"])
     assert not results["failed"], failures

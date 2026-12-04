@@ -1,10 +1,4 @@
-// Tests of the speed-test page's script (speedtest/static/bench.js), run in a
-// vm context after the real pack_math.js, with stubs for the DOM, the clock
-// and timers, fetch, TensorFlow.js, the network (model.js), the wake lock and
-// the artifact's store. Time is fake: a pass takes the milliseconds its script
-// says, and the clock jumps to the next timer whenever the page waits. Run by
-// tests/test_speedtest.py:
-//   node tests/js/speedtest_page_test.js speedtest/static
+// Usage: node tests/js/speedtest_page_test.js speedtest/static
 // Prints {"passed": [names], "failed": [{name, message}]} as JSON.
 "use strict";
 const fs = require("fs");
@@ -18,8 +12,6 @@ const SCRIPTS = ["pack_math.js", "bench.js"].map((name) => ({
   source: fs.readFileSync(path.join(STATIC, name), "utf8"),
 }));
 
-// The page's settings as the tests expect them. Written out here, not read
-// from the page, so that a changed threshold fails a case.
 const MATCHES = 2e-3;
 const CLOSE = 5e-2;
 const SKIP_WIDER_MS = 1000;
@@ -39,7 +31,7 @@ const DOC_ID = /^[A-Za-z0-9_\-.~:@+]+$/;
 
 const EPOCH = Date.UTC(2026, 11, 2, 9, 0, 0);
 const INPUT = { height: 4, width: 6, channels: 9 };
-const STRIDE = 2; // samples rows 1 and 3, columns 1, 3 and 5
+const STRIDE = 2;
 const SAMPLED = 2 * 3 * 3;
 const NETWORKS = [
   { name: "w8", base_channels: 8, macs: 1.6e9, values: 6 },
@@ -67,7 +59,6 @@ function weightValues(index) {
   return Float32Array.from({ length: NETWORKS[index].values }, (_, i) => index * 100 + i / 4);
 }
 
-// Each network's weights, cut into two files.
 function weightFiles() {
   const files = {};
   NETWORKS.forEach((network, index) => {
@@ -78,8 +69,6 @@ function weightFiles() {
   return files;
 }
 
-// Heatmaps equal to the reference on the sampling grid, but for the first
-// value compared, which is `error` off or NaN.
 function heatmaps(variant, { error = 0, nan = false }) {
   const { height, width } = INPUT;
   const out = new Float32Array(height * width * 3).fill(0.75);
@@ -117,7 +106,6 @@ class FakeElement {
   get children() {
     return this.childNodes.filter((node) => typeof node !== "string");
   }
-  // The text directly in this element, without its children's.
   get ownText() {
     return this.childNodes.filter((node) => typeof node === "string").join("");
   }
@@ -161,23 +149,8 @@ class FakeElement {
 
 const unhandled = [];
 process.on("unhandledRejection", (reason) => unhandled.push(String(reason && reason.stack ? reason.stack : reason)));
-const savedIds = []; // every document id any case's page saved under
+const savedIds = [];
 
-// The page loaded afresh. Options:
-//   backends: {webgpu, webgl}: "ok" | "unavailable" | "throws" | "hangs", what every setBackend
-//     does, or (call) => one of those for the call-th setBackend of that backend
-//   engineAtLoad: fields the TensorFlow.js engine has before the page runs
-//   passes: ({backend, variant, n, build}) => {ms, error, nan, hangs, throws, hiddenAtStart,
-//     hideDuring, hides, gpuError, gpuErrors, deviceLost} for the n-th pass (0 is the first,
-//     untimed one) of the build-th model built; `hides` hides the page for good, `gpuErrors`
-//     is a number of errors, `deviceLost` the reason the device is lost for
-//   buildFails: (backend, variant) => true to make TrackNetJs.build throw
-//   store: ({collection, id, nth, tries}) => "ok" | "rejects" | "never" | ms to settle after,
-//     for the nth set, the tries-th to that document
-//   claude: "ok" | "absent" | "use throws" | "use null" | "use rejects"
-//   wakeLock: "granted" | "refused" | "absent";  tf: false for none
-//   fetches: (url, attempt) => "ok" | "never" | an HTTP status, for the attempt-th fetch of url
-//   manifestStatus: HTTP status of manifest.json;  file: (name, buffer) => the buffer served
 function makePage(options = {}) {
   const o = {
     backends: {},
@@ -200,8 +173,8 @@ function makePage(options = {}) {
   const page = {
     clock,
     manifest,
-    log: [], // {what, detail, at}
-    sets: [], // {collection, id, record, startedAt, settledAt}
+    log: [],
+    sets: [],
     events: [],
     builds: [],
     outputs: [],
@@ -242,7 +215,6 @@ function makePage(options = {}) {
     ...o.passes({ backend: build.backend, variant: build.variant, n, build: build.index }),
   });
 
-  // ---- The DOM
   const els = {};
   for (const id of [
     "run", "status", "device", "rows", "sustain", "sustain-target",
@@ -260,7 +232,6 @@ function makePage(options = {}) {
   els.rows.onAppend = () => note("row");
 
   const document = {
-    // A pass's script can have the page hidden when that pass starts.
     get hidden() {
       return page.hidden || Boolean(page.lastBuild && specOf(page.lastBuild, page.lastBuild.passes).hiddenAtStart);
     },
@@ -279,7 +250,6 @@ function makePage(options = {}) {
     for (const listener of [...(page.docListeners.visibilitychange || [])]) listener({});
   };
 
-  // ---- The window, the store and the device
   const db = {
     collection: (collection) => ({
       doc: (id) => ({
@@ -369,7 +339,6 @@ function makePage(options = {}) {
     return { ok: true, status: 200, arrayBuffer: async () => buffer };
   }
 
-  // ---- TensorFlow.js and the network
   // As TensorFlow.js 4.22.0's engine: setBackend names the backend in use
   // before it has started, and the name stays after a start that fails or
   // hangs; a start under way makes the library refuse every call, on any
@@ -459,7 +428,7 @@ function makePage(options = {}) {
   const TrackNetJs = {
     build(tfArgument, tensors) {
       assert.equal(tfArgument, tf);
-      const active = started(); // making the weights' tensors needs a backend
+      const active = started();
       const backend = engine.backendName;
       const variant = Object.keys(tensors)[0].split(".")[0];
       const build = { index: page.builds.length, backend, variant, tensors, passes: 0 };
@@ -501,7 +470,6 @@ function makePage(options = {}) {
     },
   };
 
-  // ---- The context
   class FakeDate extends Date {
     constructor(...args) {
       if (args.length) super(...args);
@@ -532,8 +500,6 @@ function makePage(options = {}) {
   page.Error = vm.runInContext("Error", sandbox);
   for (const { name, source } of SCRIPTS) vm.runInContext(source, sandbox, { filename: name });
 
-  // Through descriptors, so that the getter stays a getter. The scripts'
-  // top-level constants are the page's own objects: a case may change SUSTAIN.
   Object.defineProperties(page, Object.getOwnPropertyDescriptors({
     els,
     PackMath: vm.runInContext("PackMath", sandbox),
@@ -542,14 +508,11 @@ function makePage(options = {}) {
     get status() {
       return els.status.textContent;
     },
-    // What the listener returns: guarded()'s promise for Run and the long run.
     click(id) {
       const listeners = els[id].listeners.click || [];
       assert.equal(listeners.length, 1, `${id} has one click listener`);
       return listeners[0]({});
     },
-    // Lets the page run, firing timers in order (and so moving the clock),
-    // until `until` (a promise, or a function returning true) is done.
     async drive(until) {
       let done = until;
       if (typeof until !== "function") {
@@ -586,7 +549,7 @@ function makePage(options = {}) {
     options: () => els["sustain-target"].children.map((option) => [option.value, option.textContent]),
     records: (collection) => page.sets.filter((entry) => entry.collection === collection),
     logged: (what) => page.log.filter((entry) => entry.what === what),
-    waiting: () => timers.length === 0, // only an outside event can move the page on
+    waiting: () => timers.length === 0,
   }));
   return page;
 }
@@ -601,8 +564,6 @@ function startsAndResets(page) {
     .map((entry) => `${entry.what} ${entry.detail}`);
 }
 
-// Presses `id`, bringing the page back to the front whenever it is hidden and
-// waiting for that. Resolves to the times at which it said it was paused.
 async function pressThroughPauses(page, id) {
   let settled = false;
   page.click(id).then(() => (settled = true));
@@ -615,9 +576,6 @@ async function pressThroughPauses(page, id) {
   }
 }
 
-// After every model built, the backend is released (engine().reset()) before
-// the next one is built and before the page is done; every WebGPU device
-// started is destroyed.
 function assertReleasedAfterEveryBuild(page) {
   let open = null;
   for (const entry of page.log) {
@@ -632,8 +590,6 @@ function assertReleasedAfterEveryBuild(page) {
   assert.deepEqual(page.devices.map((device) => device.destroyed), page.devices.map(() => true), "devices destroyed");
 }
 
-// No set() to a document starts while an earlier one to it is unanswered: a
-// late answer could otherwise land after, and overwrite, the newer record.
 function assertNoOverlapPerDocument(page) {
   page.sets.forEach((entry, index) => {
     const pending = page.sets
@@ -645,8 +601,6 @@ function assertNoOverlapPerDocument(page) {
 }
 
 const tests = {
-  // ---- 1. A working WebGPU
-
   async "a working WebGPU times every network in manifest order, saves each and never starts WebGL"() {
     const page = await makePage().press("run");
     const session = page.state.session;
@@ -702,12 +656,10 @@ const tests = {
       webgpu: true,
       screenKeptOn: true,
     });
-    // Each record is announced to the host as it is saved.
     assert.deepEqual(
       page.events.map((event) => [event.type, event.collection, event.id]),
       page.sets.map((entry) => ["speedtest:record", entry.collection, entry.id]),
     );
-    // The network gets the pack's weights and the fixed input.
     page.builds.forEach((build, index) => {
       assert.deepEqual(Array.from(build.tensors[`${build.variant}.weight`].values), Array.from(weightValues(index)));
     });
@@ -717,8 +669,6 @@ const tests = {
       assert.deepEqual(input.values, Array.from(page.PackMath.fixedInput(height, width, channels)));
     }
   },
-
-  // ---- Attempts: where the page died
 
   async "an attempt record is saved, and its write settled, before each network is built"() {
     const page = await makePage({ store: () => 700 }).press("run");
@@ -748,13 +698,10 @@ const tests = {
     const page = makePage({ passes: ({ variant, n }) => ({ hangs: variant === "w16" && n === 0 }) });
     page.click("run");
     await page.drive(() => page.builds.length === 2 && page.builds[1].passes === 1);
-    // The browser ends the page here: nothing more runs.
     assert.deepEqual(page.records("attempts").map((entry) => entry.id.split("-").pop()), ["w8", "w16"]);
     assert.ok(page.records("attempts").every((entry) => entry.settledAt !== null));
     assert.deepEqual(page.records("runs").map((entry) => entry.id.split("-").pop()), ["w8"]);
   },
-
-  // ---- 2. WebGPU that does not start
 
   async "WebGPU not available, throwing or hanging: one All sizes row says why, then the networks run on WebGL"() {
     const ways = [
@@ -782,8 +729,6 @@ const tests = {
       assert.deepEqual(runs[0].record, { session, at: runs[0].record.at, run: 1, backend: "webgpu", error: reason });
       assert.deepEqual(pick(runs[1].record, ["gpu", "float32"]), { gpu: "Mali-G78", float32: true });
       assert.deepEqual(page.builds.map((build) => build.backend), ["webgl", "webgl", "webgl"]);
-      // The failed start is cleared away before WebGL starts: a start left
-      // pending makes TensorFlow.js refuse every call.
       assert.deepEqual(startsAndResets(page).slice(0, 3), ["setBackend webgpu", "reset webgpu", "setBackend webgl"], how);
       assert.equal(page.status, "Done.");
       assert.ok(page.els.device.textContent.startsWith("Graphics chip: Mali-G78."), page.els.device.textContent);
@@ -804,15 +749,11 @@ const tests = {
     }
   },
 
-  // TensorFlow.js names a backend before it has started it, so a name alone
-  // (here left from before the page ran) is not a backend to run on.
   async "a backend named but not started is started, not taken for running"() {
     const page = await makePage({ engineAtLoad: { backendName: "webgpu" } }).press("run");
     assert.deepEqual(page.logged("setBackend").map((entry) => entry.detail), ["webgpu", "webgpu", "webgpu"]);
     assert.deepEqual(page.rows().map((row) => row.cells[2]), ["matches PyTorch", "matches PyTorch", "matches PyTorch"]);
   },
-
-  // ---- 3. How many passes are timed
 
   async "the first pass is left out of the timings, which stop at TIMING.maxRuns when passes are fast"() {
     const page = await makePage({ passes: ({ n }) => ({ ms: n === 0 ? 900 : 10 }) }).press("run");
@@ -833,12 +774,8 @@ const tests = {
     const ms = { w8: 500, w16: 700, v2: 10 };
     const page = await makePage({ passes: ({ variant }) => ({ ms: ms[variant] }) }).press("run");
     const runs = page.records("runs").map((entry) => entry.record.runs);
-    // A pass starts while less than the budget has gone: at 0, 500, ...
-    // 5500 ms (not at 6000); at 0, 700, ... 5600 ms.
     assert.deepEqual(runs, [12, 9, TIMING.maxRuns]);
   },
-
-  // ---- 4. Disposal and releasing the backend
 
   async "every output is disposed, also when a pass hangs past RUN_TIMEOUT_MS"() {
     const page = await makePage({ passes: ({ variant, n }) => ({ hangs: variant === "w16" && n === 2 }) }).press("run");
@@ -873,8 +810,6 @@ const tests = {
     assertReleasedAfterEveryBuild(unbuilt);
   },
 
-  // ---- 5. When the wider networks are not run
-
   async "a network slower than SKIP_WIDER_MS stops the wider ones, which are not built"() {
     const page = await makePage({ passes: ({ variant }) => ({ ms: variant === "w8" ? SKIP_WIDER_MS + 1 : 10 }) }).press("run");
     const rows = page.rows();
@@ -891,7 +826,6 @@ const tests = {
       "not run: 1/8 width already took 1001 ms",
     ]);
     assert.deepEqual(page.builds.map((build) => build.variant), ["w8"]);
-    // At exactly the limit the next one still runs.
     const atLimit = await makePage({ passes: ({ variant }) => ({ ms: variant === "w8" ? SKIP_WIDER_MS : 10 }) }).press("run");
     assert.deepEqual(atLimit.builds.map((build) => build.variant), ["w8", "w16", "v2"]);
   },
@@ -921,7 +855,6 @@ const tests = {
         ["not run: 1/8 width gave the wrong output"],
         ["not run: 1/8 width gave the wrong output"],
       ]);
-      // WebGPU gave no right output, so WebGL runs, and only it is offered.
       assert.deepEqual(page.options().map(([, text]) => text.split(" on ")[1]), ["WebGL (10.0 ms)", "WebGL (10.0 ms)", "WebGL (10.0 ms)"]);
       const record = page.records("runs")[0].record;
       if (wrong.nan) {
@@ -934,12 +867,9 @@ const tests = {
     }
   },
 
-  // ---- 6. The output cell
-
   async "the output cell says matches, close or wrong at either side of MATCHES and CLOSE"() {
     const errors = { w8: MATCHES * 0.99, w16: MATCHES * 1.01, v2: 0.0499 };
     const page = await makePage({ passes: ({ variant }) => ({ error: errors[variant] }) }).press("run");
-    // The fake heatmaps are off by what they say, as PackMath measures it.
     const { height, width } = INPUT;
     page.manifest.variants.forEach((variant) => {
       const max = page.PackMath.referenceError(
@@ -956,7 +886,6 @@ const tests = {
     assert.deepEqual([wrong.rows()[0].cells[2], wrong.rows()[0].classes[2]], ["wrong: off by up to 0.05", "bad"]);
   },
 
-  // A chip that ran out of memory part of the way can skip work: fast and wrong.
   async "a last timed pass that is wrong, or NaN, makes the row wrong though the first was right"() {
     for (const wrong of [{ error: 0.1 }, { nan: true }]) {
       const page = await makePage({
@@ -971,8 +900,6 @@ const tests = {
     }
   },
 
-  // ---- 7. Hidden passes
-
   async "passes during which the page was hidden are left out of the timings and counted"() {
     const page = await makePage({
       passes: ({ variant, n }) =>
@@ -984,7 +911,6 @@ const tests = {
     assert.equal(page.state.hides, 1);
   },
 
-  // Each hidden pass here is the page going to the back and returning during it.
   async "more than MAX_HIDDEN_PASSES hidden passes fail an attempt, and on both attempts the network, asking to keep the page in front"() {
     const hiddenUpTo = (last, builds) => ({ variant, n, build }) =>
       ({ ms: 20, hideDuring: variant === "w8" && builds.includes(build) && n >= 1 && n <= last });
@@ -992,7 +918,6 @@ const tests = {
     assert.equal(enough.records("runs")[0].record.hiddenPasses, MAX_HIDDEN_PASSES);
     assert.equal(enough.rows()[0].cells[0], "20.0");
     assert.equal(enough.builds.length, 3);
-    // One attempt with too many: the page was hidden during it, so it runs again.
     const once = await makePage({ passes: hiddenUpTo(MAX_HIDDEN_PASSES + 1, [0]) }).press("run");
     assert.ok(once.statuses.some((status) => status.text === PAUSED));
     assert.deepEqual(once.builds.map((build) => build.variant), ["w8", "w8", "w16", "v2"]);
@@ -1006,7 +931,6 @@ const tests = {
     assert.equal(twice.rows()[1].cells[0], "20.0", "the wider networks still run");
   },
 
-  // A failure while the page was out of sight says nothing about the device.
   async "a network that fails while the page is hidden pauses, and is run again once the page is back"() {
     const page = makePage({ passes: ({ build, n }) => (build === 0 && n === 2 ? { hides: true, hangs: true } : {}) });
     const pauses = await pressThroughPauses(page, "run");
@@ -1039,17 +963,14 @@ const tests = {
       interruption: "hidden",
     });
     assert.equal(page.records("runs")[1].record.interruption, undefined);
-    // No row is usable, but the one interruption says nothing against WebGPU.
     assert.deepEqual(page.builds.map((build) => `${build.backend}/${build.variant}`), ["webgpu/w8", "webgpu/w8", "webgpu/w16"]);
     assert.ok(!page.logged("setBackend").some((entry) => entry.detail === "webgl"));
     assert.equal(page.status, "Done.");
   },
 
-  // ---- 8. Saving
-
   async "records are written one at a time, each after the last has settled"() {
     const page = await makePage({ store: () => 700 }).press("run");
-    assert.equal(page.sets.length, 7); // the session, and an attempt and a result per network
+    assert.equal(page.sets.length, 7);
     assert.equal(page.maxInFlight, 1);
     for (let i = 1; i < page.sets.length; i++) {
       assert.ok(page.sets[i].startedAt >= page.sets[i - 1].settledAt, `set ${i} started before set ${i - 1} settled`);
@@ -1099,7 +1020,6 @@ const tests = {
     }
   },
 
-  // A write that timed out may still land, so it is not tried again.
   async "a write the store never answers fails after SAVE_TIMEOUT_MS, is not retried, and the records behind it are written"() {
     const hung = ({ collection, id }) => (collection === "runs" && id.endsWith("w16") ? "never" : "ok");
     const page = await makePage({ store: hung }).press("run");
@@ -1107,8 +1027,6 @@ const tests = {
     const buildsAt = page.logged("build").map((entry) => entry.at);
     const doneAt = page.statuses.find((status) => status.text === "Done.").at;
     assert.equal(rowsAt.length, 3);
-    // From each row to what follows it: the next network's build, or Done.
-    // Only the row whose write hangs waits, and for the timeout exactly.
     const waits = [buildsAt[1] - rowsAt[0], buildsAt[2] - rowsAt[1], doneAt - rowsAt[2]];
     assert.deepEqual(waits, [0, SAVE_TIMEOUT_MS, 0]);
     assert.deepEqual(page.logged("set").map((entry) => entry.detail).slice(-3), [
@@ -1122,9 +1040,6 @@ const tests = {
     assertNoOverlapPerDocument(page);
   },
 
-  // The timeout stops the page waiting, not the store's write, which may still
-  // land later. Were the session record written under one id on every Run, a
-  // late first write could land after the second Run's and overwrite it.
   async "after a session write times out, a second Run writes its session record under its own id"() {
     const page = await makePage({
       store: ({ collection, id }) => (collection === "sessions" && id.endsWith("-1") ? "never" : "ok"),
@@ -1137,8 +1052,6 @@ const tests = {
     assert.equal(sessions[0].settledAt, null);
     assertNoOverlapPerDocument(page);
   },
-
-  // ---- 9. Running again
 
   async "a second Run saves under run 2 and does not write the first run's records again"() {
     const page = await makePage().press("run");
@@ -1176,10 +1089,6 @@ const tests = {
     assert.equal(page.els.sustain.hidden, true);
   },
 
-  // ---- 10. Downloading the weights
-
-  // A bad download says nothing against the backend: the wider networks still
-  // run, and WebGL is not tried for it.
   async "weights of the wrong length fail that network as a download, naming both byte counts"() {
     const long = await makePage({
       file: (name, buffer) => (name === "w16-1.bin" ? new Uint8Array(buffer.byteLength + 4).buffer : buffer),
@@ -1233,9 +1142,6 @@ const tests = {
     assert.equal(never.status, "Stopped: manifest.json: HTTP 404");
   },
 
-  // The weights are loaded before withModel, whose finally releases the
-  // backend, so a run in which no network gets that far has to release the
-  // backend it started some other way.
   async "when every network's weights fail, the backend started for them is still released"() {
     const page = await makePage({ fetches: (url) => (url.endsWith(".bin") ? 503 : "ok") }).press("run");
     assert.equal(page.status, "Done.");
@@ -1256,8 +1162,6 @@ const tests = {
     assert.deepEqual(page.fetches, expected);
     assert.equal(page.builds.length, 6);
   },
-
-  // ---- 11. The three-minute run
 
   async "the long run starts on the largest network within 33.3 ms, else on the fastest"() {
     const within = await makePage({ passes: ({ variant }) => ({ ms: { w8: 10, w16: 30, v2: 40 }[variant] }) }).press("run");
@@ -1280,7 +1184,6 @@ const tests = {
     assert.equal(page.els["sustain-target"].value, "2");
     await page.press("sustain-run");
     assert.equal(page.builds[3].variant, "v2");
-    // After the first pass: 4 passes from 0 s, 2 from 1 s, 1 from 2 s, then 3 s is reached.
     assert.deepEqual(page.sustainRows(), [
       ["0–1 s", "250", "4"],
       ["1–2 s", "500", "2"],
@@ -1367,8 +1270,6 @@ const tests = {
     assertReleasedAfterEveryBuild(page);
   },
 
-  // ---- 12. Keeping the screen on
-
   async "a refused or missing wake lock: the device line says the screen may lock and the session record says so"() {
     for (const wakeLock of ["refused", "absent"]) {
       const page = await makePage({ wakeLock }).press("run");
@@ -1413,16 +1314,12 @@ const tests = {
     assert.equal(page.state.lock, null);
   },
 
-  // ---- 13. No TensorFlow.js
-
   async "without TensorFlow.js the page stops and says so"() {
     const page = await makePage({ tf: false }).press("run");
     assert.equal(page.status, "Stopped: TensorFlow.js did not load");
     assert.equal(page.records("failures")[0].record.error, "TensorFlow.js did not load");
     assert.deepEqual([page.els.run.disabled, page.els["sustain-run"].disabled], [false, false]);
   },
-
-  // ---- 14. Errors the graphics chip reports on its own
 
   async "graphics errors during a network: the first ones kept with the count, the row unusable, the wider ones not run"() {
     const page = await makePage({ passes: ({ variant, n }) => (variant === "w16" && n === 1 ? { gpuErrors: 25 } : {}) }).press("run");
@@ -1456,8 +1353,6 @@ const tests = {
       gpuErrorCount: 1,
     });
   },
-
-  // ---- Every case
 
   "every document id any case saved under is one the store takes"() {
     assert.ok(savedIds.length > 100, `${savedIds.length} ids`);

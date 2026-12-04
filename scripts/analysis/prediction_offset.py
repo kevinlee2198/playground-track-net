@@ -70,13 +70,12 @@ def main() -> None:
         raise SystemExit(f"prediction_offset.py: {err}") from None
     width, height = config["input_size"]
     clips = splits[split]
-    require_frames(clips)  # as build_dataset would: the clips are built directly
+    require_frames(clips)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, stored = load_model(weights, device)
     model.eval()
     background = checkpoint_background(config, stored, weights)
 
-    # (group, mirrored) -> [(dx, dy), ...]
     offsets: dict[tuple[str, bool], list[tuple[float, float]]] = defaultdict(list)
     for clip_info in clips:
         clip = TrackNetDataset(
@@ -93,7 +92,6 @@ def main() -> None:
             frames, _targets = clip[window]
             start = clip.window_starts[window]
             for mirrored in (False, True):
-                # Mirrors every image of the window, a background too.
                 inputs = frames.flip(-1) if mirrored else frames
                 with torch.no_grad():
                     heatmaps = model(inputs.unsqueeze(0).to(device))[0].float().cpu()
@@ -115,7 +113,6 @@ def main() -> None:
             v for (_, m), values in offsets.items() if m == mirrored for v in values
         ]
         print(f"{split} {format_offsets(pooled, mirrored)}")
-    # At least 7 wide, the width tennis's game names always had.
     pad = max([7, *(len(group) for group, _ in offsets)])
     for (group, mirrored), values in sorted(offsets.items()):
         print(f"  {group:{pad}s} {format_offsets(values, mirrored)}")

@@ -1,7 +1,3 @@
-"""Hand labels of one clip, kept in a CSV of the ``internal`` layout that is
-rewritten atomically after every change, beside a record of the frames it
-labels."""
-
 from __future__ import annotations
 
 import csv
@@ -15,8 +11,6 @@ from labeling.files import sibling, write_atomically
 from labeling.frames import record_differences
 
 HEADER = ["Frame", "Visibility", "X", "Y"]
-# 1 ball visible at X,Y; 2 ball there but hard to see, at X,Y; 0 no ball in the
-# frame; 3 the labeller cannot tell (left out when scoring). 0 and 3 have no X,Y.
 WITH_POSITION = (1, 2)
 VISIBILITIES = (0, 1, 2, 3)
 
@@ -24,7 +18,7 @@ VISIBILITIES = (0, 1, 2, 3)
 @dataclass(frozen=True)
 class HandLabel:
     visibility: int
-    x: float | None  # source pixels, pixel centres at integers; None for 0 and 3
+    x: float | None
     y: float | None
 
 
@@ -37,7 +31,7 @@ def check_label(
     frame: int, label: HandLabel, num_frames: int, width: int, height: int
 ) -> HandLabel:
     """``label`` with its coordinates rounded to two decimals, or ValueError.
-    Checks the types too, since a label may come from JSON."""
+    Checks the types too."""
     check_frame(frame, num_frames)
     vis = label.visibility
     if type(vis) is not int or vis not in VISIBILITIES:
@@ -48,7 +42,6 @@ def check_label(
         return label
     coords = []
     for name, value, size in (("x", label.x, width), ("y", label.y, height)):
-        # Not bool, which is an int; the range check also refuses NaN and infinity
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
@@ -63,8 +56,7 @@ def check_label(
 
 def check_source(path: Path, source: dict) -> None:
     """Refuse the existing CSV ``path`` unless its ``.source.json`` holds the
-    source record ``source``, compared on the keys of ``source`` only (so a
-    video's record before decoding, without its frame count, can be checked)."""
+    source record ``source``, compared on the keys of ``source`` only."""
     record = sibling(path, ".source.json")
     fix = "pass another --out, or the frames it was made on"
     try:
@@ -94,7 +86,7 @@ class LabelStore:
     after ``close``.
     """
 
-    labels: dict[int, HandLabel]  # by frame; replaced, never changed in place
+    labels: dict[int, HandLabel]
 
     def __init__(
         self, path: str | Path, num_frames: int, width: int, height: int, source: dict
@@ -140,8 +132,6 @@ class LabelStore:
         return check_label(frame, label, self.num_frames, self.width, self.height)
 
     def _write(self, labels: dict[int, HandLabel]) -> None:
-        """Replace the file with ``labels``, then keep them; on failure the
-        labels kept do not change."""
         text = io.StringIO()
         writer = csv.writer(text, lineterminator="\n")
         writer.writerow(HEADER)

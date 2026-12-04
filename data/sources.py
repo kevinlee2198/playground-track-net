@@ -1,5 +1,3 @@
-"""Find labelled clips on disk, split them by group, and build one dataset over many."""
-
 from __future__ import annotations
 
 import re
@@ -19,11 +17,7 @@ BADMINTON_LABEL_SUFFIX = "_ball.csv"
 class Clip:
     frames_dir: Path
     label_path: Path
-    # The unit splits are made on: for tennis the game directory name, for
-    # badminton "<part>/<match>".
     group: str
-    # The --root to give `main.py extract-frames` when the frames are decoded
-    # from video (badminton); None when the dataset ships them (tennis).
     extract_root: Path | None = None
 
 
@@ -57,7 +51,6 @@ class BadmintonRally:
 
 
 def _natural_key(path: Path) -> list[str | int]:
-    """Sort key that orders digit runs numerically: game2 before game10."""
     return [
         int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path.name)
     ]
@@ -73,16 +66,6 @@ def _check_root(root: Path) -> None:
 
 
 def discover_tennis_clips(root: str | Path) -> list[Clip]:
-    """root/<game>/<clip>/Label.csv, in natural order (game2 before game10, Clip2 before Clip10).
-
-    A clip is a directory directly under a game directory that holds a ``Label.csv``;
-    anything else at either level is ignored.
-
-    Raises:
-        FileNotFoundError: If ``root`` is not a directory.
-        ValueError: If ``root`` holds no clips, for example because it points one
-            level too deep.
-    """
     root = Path(root)
     _check_root(root)
     clips = [
@@ -127,18 +110,6 @@ def find_badminton_rallies(root: str | Path) -> list[BadmintonRally]:
 
 
 def discover_badminton_clips(root: str | Path) -> list[Clip]:
-    """One clip per ``root/<part>/<match>/csv/<rally>_ball.csv``, in natural order,
-    reading frames from ``root/<part>/<match>/frames/<rally>/``; its group is
-    ``"<part>/<match>"``, since match names repeat across parts.
-
-    The frames need not exist yet (``main.py extract-frames`` writes them):
-    ``build_dataset`` checks them for the clips it builds, so a split that is
-    not built need not be extracted.
-
-    Raises:
-        FileNotFoundError: If ``root`` is not a directory.
-        ValueError: If ``root`` holds no label files.
-    """
     root = Path(root)
     return [
         Clip(rally.frames_dir, rally.label_path, rally.group, extract_root=root)
@@ -166,7 +137,6 @@ def require_frames(clips: Sequence[Clip]) -> None:
             raise FileNotFoundError(message)
 
 
-# data.format -> the function that discovers that dataset's clips under data.root
 _DISCOVER_BY_FORMAT: dict[str, Callable[[str | Path], list[Clip]]] = {
     "tennis": discover_tennis_clips,
     "badminton": discover_badminton_clips,

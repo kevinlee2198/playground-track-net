@@ -9,8 +9,6 @@ FrameHeatmapPair = tuple[torch.Tensor, torch.Tensor]
 
 
 class HorizontalFlip:
-    """Randomly flip frames and heatmaps horizontally."""
-
     def __init__(self, p: float = 0.5) -> None:
         self.p = p
 
@@ -99,16 +97,12 @@ def mixup_batch(
 
     def mix(x: torch.Tensor) -> torch.Tensor:
         weight = lam.to(x.device, x.dtype).view(-1, *[1] * (x.dim() - 1))
-        # lerp(partner, x, lam) = x * lam + partner * (1 - lam), and is
-        # exactly x where the partner is x.
         return torch.lerp(x[perm.to(x.device)], x, weight)
 
     return mix(frames), mix(heatmaps)
 
 
 class Compose:
-    """Compose multiple (frames, heatmaps) transforms sequentially."""
-
     def __init__(self, transforms: list[Callable[..., FrameHeatmapPair]]) -> None:
         self.transforms = transforms
 

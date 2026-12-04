@@ -45,11 +45,6 @@ from tests.conftest import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Heatmap
-# ---------------------------------------------------------------------------
-
-
 class TestGenerateHeatmap:
     def test_visible_ball_returns_circle(self):
         heatmap = generate_heatmap(
@@ -121,13 +116,11 @@ class TestCoordinateMapping:
             assert abs(source_to_model(src, source_size, model_size) - x) < 1e-9
 
     def test_pixel_centres_map_onto_pixel_centres(self):
-        # The centre of the frame is the centre of the frame at any resolution.
         assert source_to_model(639.5, 1280, 512) == pytest.approx(255.5)
         assert model_to_source(255.5, 512, 1280) == pytest.approx(639.5)
 
 
 def _intensity_centroid(image: torch.Tensor) -> tuple[float, float]:
-    """(x, y) centroid of a (C, H, W) image weighted by its summed intensity."""
     weight = image.sum(dim=0).double()
     ys = torch.arange(weight.shape[0], dtype=torch.float64).unsqueeze(1)
     xs = torch.arange(weight.shape[1], dtype=torch.float64).unsqueeze(0)
@@ -139,9 +132,7 @@ def _intensity_centroid(image: torch.Tensor) -> tuple[float, float]:
 
 
 class TestTargetAlignsWithResizedBall:
-    """The heatmap target must sit on the ball as the resized frame shows it."""
-
-    SOURCE_BALL = (640, 360)  # pixel of a 1280x720 frame the disc is centred on
+    SOURCE_BALL = (640, 360)
 
     @pytest.fixture
     def disc_clip(self, tmp_path: Path) -> tuple[Path, Path]:
@@ -149,7 +140,7 @@ class TestTargetAlignsWithResizedBall:
         frames_dir.mkdir()
         img = np.zeros((720, 1280, 3), dtype=np.uint8)
         cv2.circle(img, self.SOURCE_BALL, 6, (255, 255, 255), -1)
-        cv2.imwrite(str(frames_dir / "0000.png"), img)  # lossless
+        cv2.imwrite(str(frames_dir / "0000.png"), img)
         csv_path = tmp_path / "labels.csv"
         with open(csv_path, "w", newline="") as f:
             writer = csv.writer(f)
@@ -173,15 +164,10 @@ class TestTargetAlignsWithResizedBall:
         frames, heatmaps = dataset[0]
         x, y = self._mapped_label()
         ball_x, ball_y = _intensity_centroid(frames[:3])
-        assert abs(ball_x - (511 - x)) < 0.05, ball_x  # mirrored: x -> 511 - x
+        assert abs(ball_x - (511 - x)) < 0.05, ball_x
         assert abs(ball_y - y) < 0.05, ball_y
         flipped = generate_heatmap(x, y, visibility=1).flip(-1)
         assert torch.equal(heatmaps[0], flipped)
-
-
-# ---------------------------------------------------------------------------
-# Dataset
-# ---------------------------------------------------------------------------
 
 
 def _write_sample_dataset(
@@ -189,7 +175,6 @@ def _write_sample_dataset(
     csv_path: Path,
     labels: list[tuple[int, int, int, int]],
 ) -> None:
-    """Write synthetic frames and a CSV label file for testing."""
     frames_dir.mkdir(exist_ok=True)
     for frame_idx, vis, bx, by in labels:
         img = np.random.randint(0, 256, (288, 512, 3), dtype=np.uint8)
@@ -212,7 +197,6 @@ class TestLoadLabels:
 
     @staticmethod
     def _assert_load_fails(path: Path, match: str) -> None:
-        """load_labels raises a ValueError matching ``match`` that names the file."""
         with pytest.raises(ValueError, match=match) as exc_info:
             load_labels(path)
         assert str(path) in str(exc_info.value)
@@ -317,16 +301,13 @@ class TestTrackNetDataset:
         assert ds.source_size == (1280, 720)
         _, heatmaps = ds[0]
         ys, xs = torch.where(heatmaps[0] > 0)
-        # (640 + 0.5) * 512 / 1280 - 0.5 = 255.7; (360 + 0.5) * 288 / 720 - 0.5 = 143.7.
-        # The 20-pixel disc drawn there has its centroid at (255.75, 143.75).
         assert abs(xs.float().mean().item() - 255.7) <= 0.1
         assert abs(ys.float().mean().item() - 143.7) <= 0.1
-        assert heatmaps[0].sum() == 20  # radius 2.5 at offset (0.7, 0.7) covers 20 px
+        assert heatmaps[0].sum() == 20
 
     def test_occluded_and_invisible_frames_have_empty_targets(self, tennis_root):
         clip = tennis_root / "game1" / "Clip1"
-        _, heatmaps = TrackNetDataset(clip, clip / "Label.csv")[1]  # frames 3, 4, 5
-        # Frame 5 at (690, 335) maps to (275.7, 133.7): a 20-pixel disc.
+        _, heatmaps = TrackNetDataset(clip, clip / "Label.csv")[1]
         assert (
             heatmaps[0].sum() == 0
             and heatmaps[1].sum() == 0
@@ -375,8 +356,6 @@ class TestTrackNetDataset:
             TrackNetDataset(clip, clip / "Label.csv")
 
     def test_frames_match_inference_preprocessing_on_colour_images(self, tmp_path):
-        # Random colours, so swapping BGR and RGB on either side changes the
-        # tensor; 1280x720, so both sides resize.
         frames_dir = tmp_path / "frames"
         frames_dir.mkdir()
         rng = np.random.default_rng(0)
@@ -394,7 +373,7 @@ class TestTrackNetDataset:
         frames, _ = TrackNetDataset(frames_dir, csv_path)[0]
         expected = []
         for path in paths:
-            bgr = cv2.imread(str(path))  # as infer reads an image directory
+            bgr = cv2.imread(str(path))
             assert bgr is not None
             expected.append(preprocess_frame(bgr))
         assert torch.equal(frames, torch.from_numpy(np.concatenate(expected)))
@@ -438,11 +417,6 @@ class TestDatasetBoundaryPadding:
         assert not torch.equal(frames[3:6], frames[6:9])
 
 
-# ---------------------------------------------------------------------------
-# Median background frame
-# ---------------------------------------------------------------------------
-
-
 class TestBackgroundIndices:
     def test_short_clip_uses_every_frame(self):
         assert background_indices(5) == [0, 1, 2, 3, 4]
@@ -451,7 +425,7 @@ class TestBackgroundIndices:
         indices = background_indices(101, 50)
         assert len(indices) == 50
         assert indices[0] == 0 and indices[-1] == 100
-        assert indices == sorted(set(indices))  # increasing, without repeats
+        assert indices == sorted(set(indices))
 
     def test_single_frame(self):
         assert background_indices(1) == [0]
@@ -466,7 +440,6 @@ class TestMedianFrame:
         assert np.all(median == 20)
 
     def test_integer_median_is_rounded(self):
-        # The median of 1 and 2 is 1.5; rounding half to even gives 2.
         frames = [np.full((2, 3), v, dtype=np.uint8) for v in (1, 2)]
         assert np.all(median_frame(frames) == 2)
 
@@ -480,19 +453,15 @@ class TestMedianFrame:
 def _write_moving_square_clip(
     tmp_path: Path, num_frames: int
 ) -> tuple[Path, Path, np.ndarray]:
-    """A clip whose frames are one fixed random scene with a bright 6x6 square
-    at a different place in each frame. Returns (frames_dir, csv_path, scene),
-    the scene as an RGB uint8 array."""
     frames_dir = tmp_path / "frames"
     frames_dir.mkdir()
     rng = np.random.default_rng(0)
-    scene = rng.integers(0, 200, (288, 512, 3), dtype=np.uint8)  # RGB
+    scene = rng.integers(0, 200, (288, 512, 3), dtype=np.uint8)
     labels = []
     for i in range(num_frames):
         img = scene.copy()
         x, y = 20 + 50 * i, 30 + 25 * i
         img[y : y + 6, x : x + 6] = 255
-        # PNG is lossless, so the median recovers the scene exactly.
         cv2.imwrite(
             str(frames_dir / f"{i:04d}.png"), cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
         )
@@ -557,8 +526,6 @@ class TestDatasetBackground:
 
     @staticmethod
     def _write_static_clip(tmp_path: Path, num_frames: int) -> tuple[Path, Path]:
-        """A clip whose frames are all one random image, which is therefore
-        its background, and is not left-right symmetric."""
         frames_dir = tmp_path / "frames"
         frames_dir.mkdir()
         img = np.random.default_rng(0).integers(0, 256, (288, 512, 3), dtype=np.uint8)
@@ -580,7 +547,7 @@ class TestDatasetBackground:
         )
         torch.manual_seed(0)
         frames, _ = jittered[0]
-        assert not torch.allclose(frames, plain[0][0])  # the draw is not the identity
+        assert not torch.allclose(frames, plain[0][0])
         for k in range(3):
             assert torch.allclose(frames[9:], frames[3 * k : 3 * k + 3], atol=1e-6), k
 
@@ -592,11 +559,6 @@ class TestDatasetBackground:
         )
         background = plain[0][0][9:]
         assert torch.equal(flipped[0][0][9:], background.flip(-1))
-
-
-# ---------------------------------------------------------------------------
-# Transforms
-# ---------------------------------------------------------------------------
 
 
 class TestHorizontalFlip:
@@ -689,7 +651,6 @@ class TestFrameColorJitter:
         batch = frames.unflatten(0, (-1, 3))
         expected = T.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.3)(batch)
         assert torch.equal(out, expected.clamp(0.0, 1.0).flatten(0, 1))
-        # The same random-number stream: no draw for the p decision.
         assert torch.equal(torch.rand(1), after)
 
     def test_p_half_jitters_about_half_of_the_windows(self):
@@ -725,8 +686,6 @@ _DEVICES = [
 
 
 def _constant_batch(batch: int, channels: int = 9) -> FrameHeatmapPair:
-    """Sample ``i`` filled with ``i`` in its frames and ``i * i`` in its
-    heatmaps, so the weight and partner of each mix can be solved for."""
     values = torch.arange(batch, dtype=torch.float32).view(-1, 1, 1, 1)
     frames = values.expand(batch, channels, 8, 16).clone()
     heatmaps = (values**2).expand(batch, 3, 8, 16).clone()
@@ -757,13 +716,11 @@ class TestMixupBatch:
         partners = []
         for i in range(batch):
             f, h = out_frames[i].flatten(), out_heatmaps[i].flatten()
-            # One weight for every channel and pixel of the sample.
             assert torch.all(f == f[0]) and torch.all(h == h[0])
             f, h = f[0].item(), h[0].item()
-            if f == i and h == i * i:  # its own partner: returned unchanged
+            if f == i and h == i * i:
                 partners.append(i)
                 continue
-            # f = lam * i + (1 - lam) * j and h = lam * i^2 + (1 - lam) * j^2
             explained = []
             for j in range(batch):
                 if j == i:
@@ -774,8 +731,8 @@ class TestMixupBatch:
                     explained.append(j)
             assert len(explained) == 1, (i, f, h, explained)
             partners.append(explained[0])
-        assert sorted(partners) == list(range(batch))  # one permutation
-        assert partners != list(range(batch))  # and something was mixed
+        assert sorted(partners) == list(range(batch))
+        assert partners != list(range(batch))
 
     def test_heatmaps_in_unit_interval_stay_there(self):
         torch.manual_seed(0)
@@ -824,11 +781,6 @@ class TestCompose:
         assert torch.allclose(h_out, heatmaps)
 
 
-# ---------------------------------------------------------------------------
-# Sources: clip discovery, splits, multi-clip datasets
-# ---------------------------------------------------------------------------
-
-
 class TestSources:
     def test_discover_tennis_clips(self, tennis_root):
         clips = discover_tennis_clips(tennis_root)
@@ -871,8 +823,8 @@ class TestSources:
 
     def test_build_dataset_lengths(self, tennis_root):
         clips = discover_tennis_clips(tennis_root)
-        assert len(build_dataset(clips, stride=1, radius=2.5)) == 16  # 4 clips x 4
-        assert len(build_dataset(clips, stride=3, radius=2.5)) == 8  # 4 clips x 2
+        assert len(build_dataset(clips, stride=1, radius=2.5)) == 16
+        assert len(build_dataset(clips, stride=3, radius=2.5)) == 8
 
     def test_unknown_group_raises(self, tennis_root):
         clips = discover_tennis_clips(tennis_root)
@@ -894,18 +846,14 @@ class TestSources:
             discover_tennis_clips(tmp_path / "does-not-exist")
 
     def test_root_without_clips_raises(self, tennis_root):
-        too_deep = tennis_root / "game1"  # holds clips, not games
+        too_deep = tennis_root / "game1"
         with pytest.raises(ValueError, match="<game>/<clip>/Label.csv") as err:
             discover_tennis_clips(too_deep)
         assert str(too_deep) in str(err.value)
 
 
-# ---------------------------------------------------------------------------
-# Badminton: frame extraction from rally videos, clip discovery
-# ---------------------------------------------------------------------------
-
-LABELLED_FILES = {f"{i:04d}.jpg" for i in range(6)}  # every fixture rally's labels
-SURPLUS_RALLY = "Professional/match10/1_01_01"  # 9 video frames, 6 label rows
+LABELLED_FILES = {f"{i:04d}.jpg" for i in range(6)}
+SURPLUS_RALLY = "Professional/match10/1_01_01"
 
 
 def _frames_dir(root: Path, rally: str) -> Path:
@@ -935,7 +883,7 @@ class TestBadmintonExtraction:
             for i in range(6):
                 image = cv2.imread(str(frames_dir / f"{i:04d}.jpg"))
                 assert image is not None
-                assert image.shape == (height, width, 3)  # source resolution
+                assert image.shape == (height, width, 3)
                 # mp4v and JPEG are lossy: frame i is grey 25 * i, give or take.
                 assert abs(image.mean() - badminton_grey(i)) < 6, (rally, i)
             assert not _temp_dir(badminton_root, rally).exists()
@@ -968,8 +916,6 @@ class TestBadmintonExtraction:
         real_capture = cv2.VideoCapture
 
         class MisreportingCapture:
-            """The Test rally's container claims 5 frames more than it holds."""
-
             def __init__(self, path):
                 self.capture = real_capture(path)
                 self.extra = 5 if "Test" in path else 0
@@ -985,7 +931,7 @@ class TestBadmintonExtraction:
         with caplog.at_level(logging.INFO, logger="data.extract"):
             summary = extract_badminton_frames(badminton_root)
         assert summary.count_mismatches == 1
-        assert summary.frames_written == 30  # what is written does not change
+        assert summary.frames_written == 30
         warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
         assert warnings == [
             "Test/match1/1_01_01: the video container reports 11 frames, "
@@ -996,8 +942,6 @@ class TestBadmintonExtraction:
         assert {p.name for p in frames_dir.iterdir()} == LABELLED_FILES
 
     def test_extraction_stops_at_the_first_bad_rally(self, badminton_root):
-        # In discovery order: Amateur/match2/1_01_01, Professional/match2/1_01_02,
-        # Professional/match2/1_01_10 (made bad), Professional/match10, Test.
         write_badminton_video(
             badminton_root / "Professional/match2/video/1_01_10.mp4", num_frames=2
         )
@@ -1038,7 +982,7 @@ class TestBadmintonExtraction:
         assert rally in message
         assert "4 frames" in message and "6 label rows" in message
         assert not _frames_dir(badminton_root, rally).exists()
-        assert not _temp_dir(badminton_root, rally).exists()  # cleaned up
+        assert not _temp_dir(badminton_root, rally).exists()
 
     def test_non_consecutive_frame_ids_raise(self, badminton_root):
         label_path = badminton_root / "Amateur/match2/csv/1_01_01_ball.csv"
@@ -1065,7 +1009,7 @@ class TestBadmintonExtraction:
         monkeypatch.setattr("data.extract.cv2.imwrite", lambda *args: False)
         with pytest.raises(OSError, match="failed to write"):
             extract_badminton_frames(badminton_root)
-        assert not list(badminton_root.glob("*/*/frames/*"))  # nothing left behind
+        assert not list(badminton_root.glob("*/*/frames/*"))
 
     @pytest.mark.parametrize("quality", [-1, 101])
     def test_jpeg_quality_outside_0_to_100_raises(self, badminton_root, quality):
@@ -1084,7 +1028,7 @@ class TestBadmintonExtraction:
             surplus_dropped=0,
             count_mismatches=0,
         )
-        assert frame.stat().st_mtime_ns == written  # not rewritten
+        assert frame.stat().st_mtime_ns == written
 
     def test_leftover_temporary_directory_is_redone(self, badminton_root):
         extract_badminton_frames(badminton_root)
@@ -1093,12 +1037,11 @@ class TestBadmintonExtraction:
         shutil.rmtree(frames_dir)
         temp = _temp_dir(badminton_root, rally)
         temp.mkdir()
-        (temp / "0000.jpg").write_bytes(b"half-written")  # an interrupted run's
+        (temp / "0000.jpg").write_bytes(b"half-written")
         (temp / "0099.jpg").write_bytes(b"never written by this rally")
         summary = extract_badminton_frames(badminton_root)
         assert (summary.extracted, summary.skipped) == (1, 4)
         assert not temp.exists()
-        # Exactly the labelled frames: the leftover was not reused.
         assert {p.name for p in frames_dir.iterdir()} == LABELLED_FILES
         assert cv2.imread(str(frames_dir / "0000.jpg")) is not None
 
@@ -1113,7 +1056,7 @@ class TestBadmintonExtraction:
         with pytest.raises(FileExistsError, match="remove it") as err:
             extract_badminton_frames(badminton_root)
         assert str(frames_dir) in str(err.value)
-        assert {p.name for p in frames_dir.iterdir()} == contents  # not deleted
+        assert {p.name for p in frames_dir.iterdir()} == contents
 
     def test_existing_frames_directory_with_an_empty_file_is_refused(
         self, badminton_root
@@ -1127,7 +1070,7 @@ class TestBadmintonExtraction:
             f"{frames_dir} exists but its file 0003.jpg is empty: remove it and "
             "re-run extract-frames"
         )
-        assert (frames_dir / "0003.jpg").stat().st_size == 0  # left as it is
+        assert (frames_dir / "0003.jpg").stat().st_size == 0
 
 
 class TestBadmintonSources:
@@ -1163,10 +1106,10 @@ class TestBadmintonSources:
     def test_clips_build_a_dataset(self, badminton_root):
         extract_badminton_frames(badminton_root)
         clips = discover_badminton_clips(badminton_root)
-        assert len(build_dataset(clips, stride=3, radius=2.5)) == 10  # 5 clips x 2
+        assert len(build_dataset(clips, stride=3, radius=2.5)) == 10
 
     def test_discovery_does_not_need_frames(self, badminton_root):
-        clips = discover_badminton_clips(badminton_root)  # nothing extracted yet
+        clips = discover_badminton_clips(badminton_root)
         assert len(clips) == 5
         assert all(c.extract_root == badminton_root for c in clips)
 
@@ -1184,7 +1127,6 @@ class TestBadmintonSources:
             f"{badminton_root / 'Test/match1/csv/1_01_01_ball.csv'}: run "
             f"`main.py extract-frames --root {badminton_root}` first"
         )
-        # The clips that have frames still build.
         assert len(build_dataset(clips[:-1], stride=3, radius=2.5)) == 8
 
     def test_tennis_clips_have_no_extract_root(self, tennis_root):
@@ -1195,7 +1137,7 @@ class TestBadmintonSources:
             discover_badminton_clips(tmp_path / "does-not-exist")
 
     def test_root_without_rallies_raises(self, badminton_root):
-        too_deep = badminton_root / "Professional"  # holds matches, not parts
+        too_deep = badminton_root / "Professional"
         with pytest.raises(
             ValueError, match="<part>/<match>/csv/<rally>_ball.csv"
         ) as err:
@@ -1219,11 +1161,6 @@ class TestDiscoverClips:
             "unknown data.format 'pickleball': supported formats are "
             "'tennis', 'badminton'"
         )
-
-
-# ---------------------------------------------------------------------------
-# Integration
-# ---------------------------------------------------------------------------
 
 
 class TestPackageImports:

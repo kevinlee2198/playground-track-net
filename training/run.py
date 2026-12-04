@@ -1,5 +1,3 @@
-"""Train or evaluate a TrackNet model on the dataset a config names, or check its labels."""
-
 from __future__ import annotations
 
 import logging
@@ -34,13 +32,9 @@ from training.trainer import Trainer, experiment_dir
 
 logger = logging.getLogger(__name__)
 
-EVAL_STRIDE = 3  # validation and test score each frame once
-DISTANCE_PX = 4.0  # true-positive distance of both evaluation protocols
+EVAL_STRIDE = 3
+DISTANCE_PX = 4.0
 HELD_OUT_SPLIT = "test"
-# The held-out test data, by group: tennis game8-game10 and every badminton
-# group in the Test part. .claude/hooks/held_out.py keeps its own copy (the
-# hooks cannot import the project); scripts/analysis/label_vs_ball.py too
-# (it runs with python -I, outside the project).
 HELD_OUT_GAMES = ("game8", "game9", "game10")
 HELD_OUT_PART = "Test"
 
@@ -92,7 +86,6 @@ def require_final_for_path(path: str | Path, final: bool) -> None:
 
 
 def is_held_out_group(group: str) -> bool:
-    """Whether ``group`` is held-out test data, whatever a config's splits say."""
     return group in HELD_OUT_GAMES or group.split("/", 1)[0] == HELD_OUT_PART
 
 
@@ -153,7 +146,6 @@ def _load_config(path: Path, chain: tuple[Path, ...]) -> dict:
 
 
 def _merge(base: dict, override: dict) -> dict:
-    """``base`` with ``override``'s keys merged over it: dicts merge key by key."""
     merged = dict(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
@@ -166,31 +158,13 @@ def _merge(base: dict, override: dict) -> dict:
 def _build_datasets(
     config: dict, splits: Sequence[str], skip_empty: bool = False, final: bool = False
 ) -> dict[str, ConcatDataset]:
-    """Datasets for the named splits ("train", "val", "test") of ``config["data"]``.
-
-    Train uses ``train_stride`` and the colour jitter ``color_jitter`` sets,
-    with a random horizontal flip first when ``horizontal_flip`` is set; val
-    and test use stride 3 and no augmentation. With ``background_frame``,
-    every split's windows carry the clip's median background as a fourth
-    image. With ``skip_empty``, a split with no clips is logged and left out of
-    the result.
-
-    Raises:
-        HeldOutSplitError: As ``require_held_out_in_test`` raises it, before
-            any clip is read.
-        ValueError: If ``data.format`` is not supported, or a split has no
-            clips and ``skip_empty`` is false.
-        FileNotFoundError: If a clip of a split being built has no frames
-            directory (a badminton rally not yet extracted). Clips of the
-            other splits are not checked.
-    """
     data = config["data"]
     clips = split_clips(discover_clips(data), data["val_groups"], data["test_groups"])
     require_held_out_in_test(clips, splits, final)
     width, height = config["input_size"]
     datasets = {}
     for split in splits:
-        if not clips[split]:  # only val or test: split_clips never leaves train empty
+        if not clips[split]:
             if skip_empty:
                 logger.info("%s: no clips, skipped", split)
                 continue
@@ -272,7 +246,6 @@ def run_training(config: dict, resume: str | Path | None = None) -> None:
                 "start a new run from it"
             )
     datasets = _build_datasets(config, ("train", "val"))
-    # The model is initialised before the Trainer seeds, so seed it here too.
     torch.manual_seed(config["seed"])
     trainer = Trainer(
         build_model(config), WBCEFocalLoss(), datasets["train"], datasets["val"], config
@@ -283,13 +256,8 @@ def run_training(config: dict, resume: str | Path | None = None) -> None:
     trainer.train()
 
 
-# Keys a resumed run is expected to change: they only set where it stops.
 _RUN_LENGTH_KEYS = ("epochs", "max_steps")
-# Settings held in the optimizer and scheduler state that a resume restores.
 _RESTORED_KEYS = ("optimizer", "learning_rate", "weight_decay", "lr_schedule")
-# Config keys added after checkpoints already existed, each with the value the
-# code used before the key: what a checkpoint saved without the key trained with.
-# These are not the current defaults (horizontal_flip now defaults to false).
 _VALUE_BEFORE_KEY: dict[str, object] = {
     "horizontal_flip": True,
     "background_frame": False,
@@ -299,13 +267,6 @@ _VALUE_BEFORE_KEY: dict[str, object] = {
 
 
 def _warn_config_changes(stored: dict, current: dict) -> None:
-    """Log one warning listing each top-level key whose value differs between
-    the checkpoint's config and the current one, except the run-length keys.
-
-    A key the checkpoint's config lacks reads as its ``_VALUE_BEFORE_KEY``
-    value when it has one, else as None; a key the current config lacks reads
-    as None."""
-
     def before(key: str) -> object:
         return stored[key] if key in stored else _VALUE_BEFORE_KEY.get(key)
 
@@ -329,12 +290,6 @@ def _warn_config_changes(stored: dict, current: dict) -> None:
 
 
 def _source_res_distance(dataset: ConcatDataset, width: int, height: int) -> float:
-    """``DISTANCE_PX`` in source-video pixels, expressed in heatmap pixels.
-
-    Raises:
-        ValueError: If the clips differ in source size, or resizing to
-            ``width`` x ``height`` changes the aspect ratio.
-    """
     sizes = {cast(TrackNetDataset, d).source_size for d in dataset.datasets}
     if len(sizes) != 1:
         raise ValueError(f"clips in the split differ in source size: {sorted(sizes)}")
@@ -441,9 +396,9 @@ def run_evaluation(
 
 
 SPLITS = ("train", "val", "test")
-MARKER_BGR = (255, 0, 255)  # magenta: stands out on court colours and a yellow ball
-MARKER_RADIUS = 6  # px at model resolution
-CROP_SIZE = 64  # px at model resolution, centred on the label
+MARKER_BGR = (255, 0, 255)
+MARKER_RADIUS = 6
+CROP_SIZE = 64
 CROP_ZOOM = 4
 
 
@@ -483,8 +438,6 @@ def write_label_overlays(
             "%s: held out until the model is final, skipped (--final includes it)",
             HELD_OUT_SPLIT,
         )
-    # No background: the counts and overlays never read it, and it decodes up
-    # to 50 frames per clip.
     datasets = _build_datasets(
         config | {"background_frame": False}, splits, skip_empty=True, final=final
     )
@@ -524,14 +477,13 @@ def write_label_overlays(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    # A TrackNetDataset does not know its clip's group: look it up by frames_dir.
     groups = {c.frames_dir: c.group for c in discover_clips(config["data"])}
     shares = _round_robin_shares(count, {s: len(c) for s, c in candidates.items()})
     paths = []
     for split, n in shares.items():
         frames = candidates[split]
         for k in range(n):
-            clip, i = frames[(2 * k + 1) * len(frames) // (2 * n)]  # evenly spaced
+            clip, i = frames[(2 * k + 1) * len(frames) // (2 * n)]
             group = groups[clip.frames_dir].replace("/", "-")
             stem = clip.frame_paths[i].stem
             path = out_dir / f"{split}_{group}_{clip.frames_dir.name}_{stem}.png"
@@ -548,7 +500,6 @@ def write_label_overlays(
 
 
 def _round_robin_shares(total: int, capacities: dict[str, int]) -> dict[str, int]:
-    """Deal ``total`` items out one at a time to each key in turn, up to its capacity."""
     shares = dict.fromkeys(capacities, 0)
     while total > 0 and any(shares[k] < capacities[k] for k in shares):
         for key in shares:
@@ -559,14 +510,11 @@ def _round_robin_shares(total: int, capacities: dict[str, int]) -> dict[str, int
 
 
 def _first_frame_gap(clip: TrackNetDataset) -> tuple[int, int] | None:
-    """The first pair of successive frame ids in ``clip`` that differ by more
-    than one, or None if they are consecutive."""
-    frames = [label.frame for label in clip.labels]  # sorted by load_labels
+    frames = [label.frame for label in clip.labels]
     return next(((a, b) for a, b in pairwise(frames) if b - a > 1), None)
 
 
 def _outside_frame(clip: TrackNetDataset, label: Label) -> bool:
-    """Whether ``label`` is visible but lies outside ``clip``'s source frame."""
     source_width, source_height = clip.source_size
     return label.visible and not (
         0 <= label.x < source_width and 0 <= label.y < source_height
@@ -574,12 +522,6 @@ def _outside_frame(clip: TrackNetDataset, label: Label) -> bool:
 
 
 def _label_overlay(clip: TrackNetDataset, i: int) -> np.ndarray:
-    """Frame ``i`` at model resolution with its label circled, beside an enlarged crop.
-
-    A label outside the frame is still drawn, at its true position, which is
-    off the frame or in the crop's padding, and a warning is logged; training
-    accepts such labels too.
-    """
     width, height = clip.width, clip.height
     source_width, source_height = clip.source_size
     label = clip.labels[i]
@@ -593,12 +535,9 @@ def _label_overlay(clip: TrackNetDataset, i: int) -> np.ndarray:
             source_width,
             source_height,
         )
-    # The same mapping TrackNetDataset applies to its heatmap targets.
     x = source_to_model(label.x, source_width, width)
     y = source_to_model(label.y, source_height, height)
     cx, cy = round(x), round(y)
-    # Crop origin in padded coordinates; clamped so the crop stays inside the
-    # padded frame when the label lies beyond its edge.
     ox, oy = min(max(cx, 0), width), min(max(cy, 0), height)
 
     image = cv2.imread(str(clip.frame_paths[i]))
@@ -606,14 +545,12 @@ def _label_overlay(clip: TrackNetDataset, i: int) -> np.ndarray:
         raise RuntimeError(f"Failed to read image: {clip.frame_paths[i]}")
     frame = cv2.resize(image, (width, height))
 
-    # Pad so a label near the edge still sits at the centre of its crop.
     half = CROP_SIZE // 2
     padded = cv2.copyMakeBorder(frame, half, half, half, half, cv2.BORDER_CONSTANT)
     crop = padded[oy : oy + CROP_SIZE, ox : ox + CROP_SIZE]
     enlarged = cv2.resize(
         crop, None, fx=CROP_ZOOM, fy=CROP_ZOOM, interpolation=cv2.INTER_NEAREST
     )
-    # Each model pixel p covers enlarged pixels [4p, 4p + 3]; its centre is 4p + 1.5.
     centre = (
         round((x - ox + half) * CROP_ZOOM + (CROP_ZOOM - 1) / 2),
         round((y - oy + half) * CROP_ZOOM + (CROP_ZOOM - 1) / 2),
