@@ -1,5 +1,3 @@
-"""Decode the badminton dataset's rally videos into the frame images training reads."""
-
 from __future__ import annotations
 
 import logging
@@ -14,16 +12,15 @@ from data.sources import BadmintonRally, find_badminton_rallies
 
 logger = logging.getLogger(__name__)
 
-TEMP_SUFFIX = ".partial"  # frames/<rally>.partial: a rally being extracted
+TEMP_SUFFIX = ".partial"
 
 
 @dataclass(frozen=True)
 class ExtractionSummary:
-    extracted: int  # rallies decoded and written
-    skipped: int  # rallies whose frames were already in place
+    extracted: int
+    skipped: int
     frames_written: int
-    surplus_dropped: int  # video frames past the last label row, not written
-    # Extracted rallies whose container frame count differs from the frames decoded
+    surplus_dropped: int
     count_mismatches: int
 
 
@@ -123,8 +120,7 @@ def extract_badminton_frames(
 
 
 def _label_row_count(rally: BadmintonRally) -> int:
-    """The number of label rows, checked to have frame ids exactly 0..N-1."""
-    frames = [label.frame for label in load_labels(rally.label_path)]  # sorted
+    frames = [label.frame for label in load_labels(rally.label_path)]
     if not frames:
         raise ValueError(f"{rally.label_path}: no label rows")
     if frames != list(range(len(frames))):
@@ -138,8 +134,6 @@ def _label_row_count(rally: BadmintonRally) -> int:
 
 
 def _frames_dir_problem(rally: BadmintonRally, num_frames: int) -> str | None:
-    """Why the rally's existing frames directory is not a finished extraction
-    (completing "<frames_dir> exists but ..."), or None if it is one."""
     if not rally.frames_dir.is_dir():
         return "is not a directory"
     files = {p.name: p for p in rally.frames_dir.iterdir()}
@@ -154,8 +148,6 @@ def _frames_dir_problem(rally: BadmintonRally, num_frames: int) -> str | None:
 def _extract_rally(
     rally: BadmintonRally, num_frames: int, jpeg_quality: int
 ) -> tuple[int, int]:
-    """Decode the rally's video into its frames directory; return the number of
-    surplus video frames dropped and the frame count the container reports."""
     temp = rally.frames_dir.with_name(rally.frames_dir.name + TEMP_SUFFIX)
     if temp.exists():
         logger.info("%s: removing the leftover of an interrupted run", temp)

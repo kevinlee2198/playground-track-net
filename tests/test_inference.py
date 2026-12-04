@@ -1,6 +1,7 @@
 import math
 import subprocess
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -24,16 +25,14 @@ from utils.visualization import draw_ball_on_frame
 
 class TestPreprocessFrame:
     def test_resize_and_normalize(self):
-        """Frame is resized to 512x288 and normalized to [0,1]."""
         frame = np.random.randint(0, 256, (720, 1280, 3), dtype=np.uint8)
         result = preprocess_frame(frame)
-        assert result.shape == (3, 288, 512)  # C, H, W
+        assert result.shape == (3, 288, 512)
         assert result.min() >= 0.0
         assert result.max() <= 1.0
         assert result.dtype == np.float32
 
     def test_preserves_content(self):
-        """A solid-color frame stays solid after preprocessing."""
         frame = np.full((720, 1280, 3), 128, dtype=np.uint8)
         result = preprocess_frame(frame)
         expected = 128.0 / 255.0
@@ -42,7 +41,7 @@ class TestPreprocessFrame:
 
 def test_preprocess_frame_converts_bgr_to_rgb():
     bgr = np.zeros((720, 1280, 3), dtype=np.uint8)
-    bgr[..., 0] = 255  # pure blue in OpenCV order
+    bgr[..., 0] = 255
     out = preprocess_frame(bgr)
     assert out.shape == (3, 288, 512)
     assert out[2].min() == 1.0 and out[0].max() == 0.0
@@ -50,29 +49,24 @@ def test_preprocess_frame_converts_bgr_to_rgb():
 
 class TestCreateSlidingWindows:
     def test_basic_stride3(self):
-        """9 frames -> 3 windows of 3, stride=3, no overlap."""
         frames = [np.zeros((3, 288, 512), dtype=np.float32) for _ in range(9)]
         windows = create_sliding_windows(frames, window_size=3, stride=3)
         assert len(windows) == 3
         for w in windows:
-            assert w.shape == (9, 288, 512)  # 3 frames * 3 channels
+            assert w.shape == (9, 288, 512)
 
     def test_boundary_padding_start(self):
-        """With 2 frames, first window pads by duplicating frame 0."""
         frames = [np.ones((3, 288, 512), dtype=np.float32) * i for i in range(2)]
         windows = create_sliding_windows(frames, window_size=3, stride=3)
         assert len(windows) == 1
-        # First 3 channels should be frame[0] (padded), next 3 frame[0], next 3 frame[1]
         np.testing.assert_array_equal(windows[0][:3], frames[0])
 
     def test_boundary_padding_end(self):
-        """4 frames -> 2 windows. Second window pads the last frame."""
         frames = [np.ones((3, 288, 512), dtype=np.float32) * i for i in range(4)]
         windows = create_sliding_windows(frames, window_size=3, stride=3)
         assert len(windows) == 2
 
     def test_single_frame(self):
-        """Single frame produces 1 window with padding."""
         frames = [np.zeros((3, 288, 512), dtype=np.float32)]
         windows = create_sliding_windows(frames, window_size=3, stride=3)
         assert len(windows) == 1
@@ -94,12 +88,11 @@ class TestCreateSlidingWindows:
         windows = create_sliding_windows(frames, background=None)
         assert [w.shape for w in windows] == [(9, 72, 128)] * 2
         np.testing.assert_array_equal(windows[1][:3], frames[3])
-        np.testing.assert_array_equal(windows[1][6:], frames[4])  # padded at the end
+        np.testing.assert_array_equal(windows[1][6:], frames[4])
 
 
 class TestExtractFrames:
     def test_extract_from_image_directory(self, tmp_path):
-        """Extract frames from a directory of images."""
         for i in range(5):
             img = np.random.randint(0, 256, (720, 1280, 3), dtype=np.uint8)
             cv2.imwrite(str(tmp_path / f"frame_{i:04d}.png"), img)
@@ -111,7 +104,7 @@ class TestExtractFrames:
 
 
 class TestIterWindows:
-    @pytest.mark.parametrize("n", range(7))  # 0 to 2 full windows, 0 to 2 left over
+    @pytest.mark.parametrize("n", range(7))
     @pytest.mark.parametrize("with_background", [False, True])
     def test_matches_create_sliding_windows(self, n, with_background):
         rng = np.random.default_rng(n)
@@ -127,7 +120,7 @@ class TestIterWindows:
             zip(streamed, expected, strict=True)
         ):
             np.testing.assert_array_equal(window, want)
-            assert real == min(3, n - 3 * k)  # frames of the clip, not padding
+            assert real == min(3, n - 3 * k)
 
     def test_pulls_frames_one_window_at_a_time(self):
         pulled = []
@@ -146,7 +139,6 @@ class TestIterWindows:
 
 @pytest.fixture(params=["video", "dir"])
 def clip(request, tmp_path):
-    """An 8-frame moving-square clip, as an mp4v video or a PNG directory."""
     name = "clip.mp4" if request.param == "video" else "frames"
     return write_moving_square_clip(tmp_path / name, 8)
 
@@ -204,14 +196,11 @@ class TestStreamingRead:
 
 class TestHeatmapToCoordinates:
     def test_single_ball(self):
-        """Detect a single ball from a synthetic heatmap."""
         heatmap = np.zeros((288, 512), dtype=np.float32)
-        # Place a ball-like blob at (256, 144) -- center of heatmap
         cv2.circle(heatmap, (256, 144), 15, 1.0, -1)
         result = heatmap_to_coordinates(heatmap, orig_width=1280, orig_height=720)
         assert result is not None
         x, y, confidence = result
-        # Model pixel (256, 144) in source pixels: x = (256 + 0.5) * 1280 / 512 - 0.5
         expected_x = 640.75
         expected_y = 360.75
         assert abs(x - expected_x) < 5.0
@@ -219,7 +208,6 @@ class TestHeatmapToCoordinates:
         assert confidence > 0.5
 
     def test_centroid_mapped_through_pixel_centres(self):
-        """A blob symmetric about model pixel (256, 144) maps to (640.75, 360.75)."""
         heatmap = np.zeros((288, 512), dtype=np.float32)
         heatmap[143:146, 255:258] = 1.0
         result = heatmap_to_coordinates(heatmap, orig_width=1280, orig_height=720)
@@ -227,30 +215,24 @@ class TestHeatmapToCoordinates:
         assert result[:2] == (640.75, 360.75)
 
     def test_no_ball(self):
-        """Return None when heatmap is below threshold."""
         heatmap = np.full((288, 512), 0.1, dtype=np.float32)
         result = heatmap_to_coordinates(heatmap, orig_width=1280, orig_height=720)
         assert result is None
 
     def test_multiple_blobs_picks_largest(self):
-        """When multiple blobs exist, pick the largest connected component."""
         heatmap = np.zeros((288, 512), dtype=np.float32)
-        # Small blob
         cv2.circle(heatmap, (100, 50), 5, 1.0, -1)
-        # Large blob -- this should be chosen
         cv2.circle(heatmap, (300, 200), 20, 1.0, -1)
         result = heatmap_to_coordinates(heatmap, orig_width=1280, orig_height=720)
         assert result is not None
         x, y, _ = result
-        expected_x = 750.75  # (300 + 0.5) * 1280 / 512 - 0.5
-        expected_y = 500.75  # (200 + 0.5) * 720 / 288 - 0.5
+        expected_x = 750.75
+        expected_y = 500.75
         assert abs(x - expected_x) < 10.0
         assert abs(y - expected_y) < 10.0
 
     def test_custom_threshold(self):
-        """Respects custom threshold parameter."""
         heatmap = np.full((288, 512), 0.4, dtype=np.float32)
-        # Below default 0.5 but above 0.3
         result_default = heatmap_to_coordinates(
             heatmap, orig_width=1280, orig_height=720
         )
@@ -282,8 +264,6 @@ class TestTrajectoryRectification:
 
     @pytest.mark.parametrize("max_gap", [0, 1, 4])
     def test_fills_a_gap_of_max_gap_frames_but_not_a_longer_one(self, max_gap):
-        """A gap of ``max_gap`` frames is filled whole. A gap one frame longer
-        is not filled at all, not even the frames next to a detection."""
         frames = max_gap + 1
         short = [(0.0, 0.0), *[None] * max_gap, (10.0 * frames, 20.0 * frames)]
         assert trajectory_rectification(short, max_gap=max_gap) == [
@@ -293,10 +273,6 @@ class TestTrajectoryRectification:
         assert trajectory_rectification(too_long, max_gap=max_gap) == too_long
 
     def test_fills_a_gap_only_if_the_ball_need_not_move_faster_than_max_speed(self):
-        """Two missing frames between detections 30 px apart (a 3-4-5 triangle):
-        10 px per frame. A gap just under a limit of 10 px per frame is filled
-        whole, one just over is not filled at all; with no limit both are."""
-
         def gap(scale: float) -> list[tuple[float, float] | None]:
             return [(0.0, 0.0), None, None, (18.0 * scale, 24.0 * scale)]
 
@@ -309,11 +285,6 @@ class TestTrajectoryRectification:
         assert trajectory_rectification(over, max_speed=None) == line(1.001)
 
     def test_fills_between_detections_accurately_on_a_parabola(self):
-        """A ball arc (constant vertical acceleration a = 1 px per frame squared)
-        with gaps of one, two and four frames. For detections L frames apart
-        (L - 1 missing between them), the straight line misses the arc k frames
-        after the first by a * k * (L - k) / 2: at most 0.5, 1 and 3 px here."""
-
         def ball(t: int) -> tuple[float, float]:
             return (100.0 + 12.0 * t, 500.0 - 30.0 * t + 0.5 * t * t)
 
@@ -333,12 +304,6 @@ class TestTrajectoryRectification:
             assert abs(y - ball(t)[1]) < tolerance
 
     def test_fills_exactly_the_short_slow_gaps_on_the_line(self):
-        """Random detection patterns with positions anywhere (as clutter gives).
-        For every missing frame, take the nearest detection on each side in the
-        input. A filled frame has both, at most ``max_gap`` missing frames
-        between them, a speed between them of at most ``max_speed`` and lies on
-        the straight line between them; a frame that meets all of that is
-        filled. Detections are returned unchanged."""
         rng = np.random.default_rng(0)
         filled = too_fast = 0
         for _ in range(300):
@@ -381,45 +346,35 @@ class TestTrajectoryRectification:
                 assert slow, f"frame {i} filled at {speed:.1f} px per frame"
                 t = (i - before) / frames
                 assert pos == pytest.approx((x0 + t * (x1 - x0), y0 + t * (y1 - y0)))
-        # The patterns do exercise filling and the speed limit.
         assert filled > 100
         assert too_fast > 100
 
 
 class TestDrawBallOnFrame:
     def test_draws_circle_on_frame(self):
-        """Ball circle is drawn; frame is modified."""
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         result = draw_ball_on_frame(frame, x=640, y=360, confidence=0.9)
-        # The drawn region should not be all zeros
         assert result[360, 640].sum() > 0
 
     def test_high_confidence_is_green(self):
-        """High confidence (>0.8) draws green circle."""
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         result = draw_ball_on_frame(frame, x=640, y=360, confidence=0.9)
-        # Green channel should be dominant at center (BGR format)
         b, g, r = result[360, 640]
         assert g > b and g > r
 
     def test_medium_confidence_is_yellow(self):
-        """Medium confidence (0.5-0.8) draws yellow circle."""
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         result = draw_ball_on_frame(frame, x=640, y=360, confidence=0.65)
         b, g, r = result[360, 640]
-        # Yellow in BGR = (0, 255, 255)
         assert g > 0 and r > 0
 
     def test_low_confidence_is_red(self):
-        """Low confidence (<0.5) draws red circle."""
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         result = draw_ball_on_frame(frame, x=640, y=360, confidence=0.3)
         b, g, r = result[360, 640]
-        # Red in BGR = (0, 0, 255)
         assert r > g and r > b
 
     def test_does_not_modify_original(self):
-        """Original frame is not modified; a copy is returned."""
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         original_sum = frame.sum()
         draw_ball_on_frame(frame, x=640, y=360, confidence=0.9)
@@ -428,9 +383,7 @@ class TestDrawBallOnFrame:
 
 class TestKalmanBallTracker:
     def test_smooth_linear_trajectory(self):
-        """Kalman filter smooths a noisy linear trajectory."""
         tracker = KalmanBallTracker()
-        # True trajectory: x goes 100->200, y stays 150
         noisy_measurements = []
         rng = np.random.default_rng(42)
         for i in range(20):
@@ -445,51 +398,47 @@ class TestKalmanBallTracker:
             sx, sy = tracker.update(mx, my)
             smoothed.append((sx, sy))
 
-        # Smoothed trajectory should be closer to the true line than raw measurements
         true_y_val = 150.0
         raw_y_errors = [abs(m[1] - true_y_val) for m in noisy_measurements]
-        smooth_y_errors = [abs(s[1] - true_y_val) for s in smoothed[5:]]  # skip warmup
+        smooth_y_errors = [abs(s[1] - true_y_val) for s in smoothed[5:]]
         assert np.mean(smooth_y_errors) < np.mean(raw_y_errors)
 
     def test_predict_without_update(self):
-        """Tracker can predict next position without a measurement."""
         tracker = KalmanBallTracker()
         tracker.update(100.0, 150.0)
         tracker.update(110.0, 150.0)
         x, y = tracker.predict()
-        # Should predict forward based on velocity
         assert x > 110.0
 
     def test_reset(self):
-        """Reset clears tracker state."""
         tracker = KalmanBallTracker()
         tracker.update(100.0, 150.0)
         tracker.reset()
-        # After reset, predict should return initial position (zeroed)
         x, y = tracker.predict()
         assert x == 0.0 and y == 0.0
 
 
+REPO = Path(__file__).resolve().parent.parent
+
+
 class TestCLI:
     def test_help_shows_subcommands(self):
-        """CLI --help should list train, evaluate, infer subcommands."""
         result = subprocess.run(
             [sys.executable, "main.py", "--help"],
             capture_output=True,
             text=True,
-            cwd="/home/kevinlee/workspace/playground/playground-track-net",
+            cwd=REPO,
         )
         assert result.returncode == 0
         assert "train" in result.stdout
         assert "infer" in result.stdout
 
     def test_infer_requires_video(self):
-        """Infer subcommand requires --video argument."""
         result = subprocess.run(
             [sys.executable, "main.py", "infer"],
             capture_output=True,
             text=True,
-            cwd="/home/kevinlee/workspace/playground/playground-track-net",
+            cwd=REPO,
         )
         assert result.returncode != 0
         assert "video" in result.stderr.lower() or "required" in result.stderr.lower()

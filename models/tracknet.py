@@ -50,13 +50,6 @@ class TrackNet(nn.Module):
 
 
 def tracknet_v5() -> TrackNet:
-    """Create a complete TrackNet V5 model.
-
-    V5 = MDD preprocessing + UNetBackbone(13ch, no sigmoid) + RSTRHead.
-
-    Returns:
-        TrackNet instance configured for V5 operation.
-    """
     mdd = MotionDirectionDecoupling()
     backbone = UNetBackbone(in_channels=13, num_classes=3, apply_sigmoid=False)
     rstr = RSTRHead()

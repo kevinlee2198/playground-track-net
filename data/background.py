@@ -1,5 +1,3 @@
-"""A clip's median background frame: the static scene with the moving ball removed."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -16,7 +14,6 @@ def background_indices(num_frames: int, max_frames: int = 50) -> list[int]:
     """
     if num_frames <= max_frames:
         return list(range(num_frames))
-    # Spacing above 1 (num_frames > max_frames), so rounding never repeats one.
     return np.linspace(0, num_frames - 1, max_frames).round().astype(int).tolist()
 
 

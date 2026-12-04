@@ -1,5 +1,3 @@
-"""The guard hooks in .claude/hooks/: held-out paths, --final and the memory cap."""
-
 import importlib
 import json
 import os
@@ -12,45 +10,32 @@ import pytest
 
 REPO = Path(__file__).parents[1]
 HOOKS = REPO / ".claude" / "hooks"
-WRAPPER = str(REPO / "scripts" / "capped.sh")  # as refusals outside REPO name it
+WRAPPER = str(REPO / "scripts" / "capped.sh")
 sys.path.insert(0, str(HOOKS))
 guard_bash = importlib.import_module("guard_bash")
 guard_paths = importlib.import_module("guard_paths")
 
-# The hooks must run on the system python3 (3.12 here), not only the venv's.
 SYSTEM_PYTHON = (
     "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
 )
-CWD = "/repo"  # the working directory the commands below run in
+CWD = "/repo"
 INFER = "main.py infer --video a.mp4 --model m.pt --output o.csv"
-running_pytest = guard_bash.running_pytest  # before no_other_pytest replaces it
+running_pytest = guard_bash.running_pytest
 
 
 @pytest.fixture(autouse=True)
 def no_other_pytest(monkeypatch):
-    """This suite is itself a pytest run: by default, pretend no other is."""
     monkeypatch.setattr(guard_bash, "running_pytest", lambda: [])
 
 
-ALLOW = None  # the expected refusal of a command that runs
+ALLOW = None
 
-# Each table below is one rule of guard_bash.py (see its docstring): a command,
-# and None if it runs or a phrase its refusal must contain.
-
-# Rule 1: no word is a path into tennis game8-game10 or badminton Test (after
-# expanding simple braces, normalising it and joining it to the cwd, which cd
-# moves), or has a wildcard, $ or backtick directly under a dataset directory.
-# A dataset root is refused only as a path given to a program that walks below
-# a directory (the grep family, find, tree, tar, zip, cp, rsync, ls -R, Python
-# other than extract-frames and label_vs_ball.py); a grep pattern and its
-# exclude and include globs are no paths. A word with whitespace in it is
-# prose, not a path.
 HELD_OUT_PATHS = [
     ("ls datasets/tennis/game1 datasets/tennis/game7", ALLOW),
     ("ls datasets/tennis/game100", ALLOW),
     ("git grep -n game8 docs/", ALLOW),
     ('git commit -m "docs: datasets/badminton/Test stays held out"', ALLOW),
-    ('grep -rn "datasets/tennis/game8" docs/', ALLOW),  # a pattern, not a path
+    ('grep -rn "datasets/tennis/game8" docs/', ALLOW),
     ("ls datasets/tennis/game8", "held-out test data"),
     ("ls datasets/tennis/game10/Clip1", "held-out test data"),
     ("ls datasets//tennis/game8", "held-out test data"),
@@ -65,7 +50,6 @@ HELD_OUT_PATHS = [
     ("cd datasets/tennis && pushd game1 && popd && cat game8/x", "held-out test data"),
     ("cd datasets/tennis && pushd game1 && popd && cat game1/x", ALLOW),
     ("cd datasets && cat tennis/game8/Clip1/Label.csv", "held-out test data"),
-    # Python code given to -c or fed as a heredoc is searched for paths.
     (
         "python3 -c \"open('datasets/tennis/game9/Clip1/Label.csv')\"",
         "held-out test data",
@@ -79,8 +63,6 @@ HELD_OUT_PATHS = [
         "\nEOF",
         "held-out test data",
     ),
-    # Wildcards, shell variables and command substitution; simple braces are
-    # expanded instead.
     ("wc -l datasets/tennis/game*/*/Label.csv", "wildcard"),
     ("head -3 datasets/tennis/game[89]/Clip1/Label.csv", "wildcard"),
     ("cat datasets/badminton/*/match1/csv/1_01_01_ball.csv", "wildcard"),
@@ -101,10 +83,9 @@ HELD_OUT_PATHS = [
     ("ls datasets/badminton/{Professional,Amateur}/match1", ALLOW),
     ("wc -l datasets/tennis/game{7..9}/Clip1/Label.csv", "held-out test data"),
     ("wc -l datasets/tennis/game{1,8}/Clip1/Label.csv", "held-out test data"),
-    ("wc -l datasets/tennis/game{1,{2,3}}/Clip1/Label.csv", "wildcard"),  # nested
+    ("wc -l datasets/tennis/game{1,{2,3}}/Clip1/Label.csv", "wildcard"),
     ("wc -l datasets/tennis/game{1,$N}/Clip1/Label.csv", "wildcard"),
-    ("wc -l datasets/tennis/game{1..100}/Clip1/Label.csv", "wildcard"),  # too many
-    # Dataset roots: fine as a name or for a program that does not walk below.
+    ("wc -l datasets/tennis/game{1..100}/Clip1/Label.csv", "wildcard"),
     ("ls datasets/", ALLOW),
     ("du -sh datasets/tennis", ALLOW),
     ("mkdir -p datasets/badminton", ALLOW),
@@ -136,7 +117,7 @@ HELD_OUT_PATHS = [
     ("find datasets/badminton -name '*_ball.csv' | xargs wc -l", "dataset directory"),
     ("grep -rl x /home/u/repo/datasets/", "dataset directory"),
     ("cd datasets/tennis && grep -r 1280 .", "dataset directory"),
-    ("cd datasets/tennis && rg 1280", "dataset directory"),  # rg walks the cwd
+    ("cd datasets/tennis && rg 1280", "dataset directory"),
     ("rg foo datasets", "dataset directory"),
     ("tree datasets/tennis", "dataset directory"),
     ("ls -R datasets/tennis | head", "dataset directory"),
@@ -153,8 +134,6 @@ HELD_OUT_PATHS = [
     ),
 ]
 
-# Rule 2: main.py evaluate, check-data, infer and label, prediction_offset.py and
-# label_vs_ball.py never get --final (or a prefix of it) or the test split.
 OWNER_ONLY = [
     (
         "scripts/capped.sh uv run python main.py infer --video a.mp4 --model m.pt"
@@ -218,17 +197,11 @@ OWNER_ONLY = [
     ),
 ]
 
-# Rule 3: Python in the project environment (also a bare python after
-# activating a virtualenv, and uv run torchrun, jupyter and ipython), any
-# Python script and every pytest run go through scripts/capped.sh or
-# systemd-run with MemoryMax=. Exempt: main.py train, extract-frames and
-# --help, the interpreter's --version and --help, the hook scripts, and the
-# system python3 with -c, -m or stdin (it has no numpy, torch or OpenCV).
 MEMORY_CAP = [
     ("uv run python --version", ALLOW),
     (".venv/bin/python -V", ALLOW),
     ("uv run python --help", ALLOW),
-    ('uv run python -c "import torch" --help', "memory cap"),  # -c runs first
+    ('uv run python -c "import torch" --help', "memory cap"),
     (
         'source .venv/bin/activate && python -c "from training.run import x"',
         "memory cap",
@@ -301,14 +274,13 @@ MEMORY_CAP = [
         ".venv/bin/python -I scripts/analysis/label_vs_ball.py datasets/tennis game1",
         "memory cap",
     ),
-    ("systemd-run --user --scope uv run python x.py", "memory cap"),  # no MemoryMax=
+    ("systemd-run --user --scope uv run python x.py", "memory cap"),
     ("uv run python -m json.tool x.json", "memory cap"),
     ('uv run python -c "import cv2"', "memory cap"),
     ('.venv/bin/python -c "import torch"', "memory cap"),
     ("uv run python - <<'EOF'\nimport torch\nEOF", "memory cap"),
     ("uv run python", "memory cap"),
     ("python3 scripts/x.py", "memory cap"),
-    # Prefixes whose options take a value.
     ("uv run --with matplotlib python scripts/plot.py", "memory cap"),
     ("uv run --extra dev pytest tests/", "memory cap"),
     ("uv run --directory /repo pytest tests/", "memory cap"),
@@ -318,9 +290,6 @@ MEMORY_CAP = [
     ("ls tests/*.py | xargs -n 1 uv run pytest", "memory cap"),
 ]
 
-# Rule 4: pytest runs serially: no -n or --numprocesses (or a prefix of it),
-# in the arguments or in PYTEST_ADDOPTS. (One run at a time: see
-# test_bash_guard_blocks_pytest_while_another_runs.)
 SERIAL_PYTEST = [
     ("scripts/capped.sh uv run pytest tests/ -q -n 4", "serially"),
     ("scripts/capped.sh uv run pytest tests/ -q --numprocesses=auto", "serially"),
@@ -333,10 +302,6 @@ SERIAL_PYTEST = [
     ("scripts/capped.sh uv run pytest tests/ -qn 4", "serially"),
 ]
 
-# How a command is read: comments end at the end of their line (# inside a
-# word is no comment); a heredoc body is commands when fed to a shell, and data
-# otherwise; bash -c and sh -c run their string as a command; a backslash
-# newline joins lines; unbalanced quotes get the rough check on the raw text.
 READING = [
     ("ls docs  # a comment naming uv run pytest tests/", ALLOW),
     (f"ls docs  # first\nuv run python {INFER}", "memory cap"),
@@ -357,7 +322,6 @@ READING = [
         "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" && uv run pytest tests/",
         "memory cap",
     ),
-    # A << inside quotes or arithmetic starts no heredoc: the next line runs.
     ('echo "a <<EOF"\nuv run pytest tests/', "memory cap"),
     ('git commit -m "x <<EOF"\ncat datasets/tennis/game8/a', "held-out test data"),
     ('grep -n "<<EOF" tests/test_hooks.py\nuv run pytest tests/ -n 4', "serially"),
@@ -384,7 +348,6 @@ READING = [
     ("cat datasets/tennis/game8/Clip1/Label.csv 'x", "could not be split"),
 ]
 
-# Blocked commands and the end of their refusal: the command to run instead.
 SUGGESTIONS = [
     ("uv run pytest tests/ -q -n 4", "scripts/capped.sh uv run pytest tests/ -q"),
     (
@@ -434,8 +397,6 @@ def test_bash_guard_ends_with_the_command_to_run_instead(command, suggestion):
     ],
 )
 def test_bash_guard_names_the_wrapper_by_a_path_that_works_there(command, suggestion):
-    """From the repository root the wrapper is scripts/capped.sh; elsewhere its
-    absolute path."""
     refusal = guard_bash.check_command(command, str(REPO))
     assert refusal.endswith(suggestion)
 
@@ -451,7 +412,7 @@ def test_bash_guard_names_the_wrapper_by_a_path_that_works_there(command, sugges
         ("ls", "/repo/datasets/tennis/game8/Clip1", True),
         ("cd /repo", "/repo/datasets/tennis/game8", False),
         ("cat game1/Clip1/Label.csv", "/repo/datasets/tennis", False),
-        ("cat game8/notes.txt", "/repo", False),  # not under datasets/tennis
+        ("cat game8/notes.txt", "/repo", False),
         ("ls .", "/repo/datasets/tennis", False),
     ],
 )
@@ -467,7 +428,6 @@ def test_bash_guard_blocks_pytest_while_another_runs(monkeypatch):
     assert refusal is not None and "pid 4242" in refusal
     assert "wait for pid 4242 to finish" in refusal
     assert "ps -o etime=,stat= -p 4242" in refusal and "Do not kill it" in refusal
-    # Only pytest waits for pytest.
     assert guard_bash.check_command("uv run ruff check .", CWD) is None
 
 
@@ -485,17 +445,17 @@ def test_running_pytest_reads_proc(tmp_path):
             "101": ["/r/.venv/bin/python3", "/r/.venv/bin/pytest", "tests/", ""],
             "102": ["python3", "-m", "pytest", "tests/"],
             "103": ["/r/.venv/bin/pytest", "tests/"],
-            "104": ["bash", "-c", "uv run pytest tests/"],  # a shell, not pytest
-            "105": ["uv", "run", "pytest", "tests/"],  # runs pytest as a child
+            "104": ["bash", "-c", "uv run pytest tests/"],
+            "105": ["uv", "run", "pytest", "tests/"],
             "106": ["python3", "scripts/x.py", "pytest"],
-            "107": [],  # a kernel thread
+            "107": [],
             "109": ["python3", "-X", "dev", "-m", "pytest", "tests/"],
-            "110": ["/r/.venv/bin/pytest", "--collect-only", "-q"],  # only collects
+            "110": ["/r/.venv/bin/pytest", "--collect-only", "-q"],
             "111": ["/r/.venv/bin/pytest", "--co", "tests/"],
         },
     )
-    (proc / "self").mkdir()  # not a pid
-    (proc / "108").mkdir()  # no cmdline: gone, or not ours to read
+    (proc / "self").mkdir()
+    (proc / "108").mkdir()
     assert [pid for pid, _ in running_pytest(str(proc))] == [101, 102, 103, 109]
 
 
@@ -513,10 +473,8 @@ def test_running_pytest_does_not_block_without_proc(tmp_path):
         ("Glob", {"pattern": "datasets/badminton/Test/**/*.csv"}, True),
         ("Glob", {"pattern": "**/*.csv", "path": "/x/datasets/badminton/Test"}, True),
         ("Glob", {"pattern": "game8/**", "path": "/x/datasets/tennis"}, True),
-        # Glob only lists names: a dataset root, and wildcards in it, are fine.
         ("Glob", {"pattern": "**/*.csv", "path": "/x/datasets/tennis"}, False),
         ("Glob", {"pattern": "datasets/tennis/game*/Clip1"}, False),
-        # Grep's pattern is a regex, not a path.
         ("Grep", {"pattern": "datasets/badminton/Test", "path": "/r/docs"}, False),
         ("Grep", {"pattern": "game8", "path": "/x/docs"}, False),
         ("Grep", {"pattern": "1280", "path": "/x/datasets/tennis"}, True),
@@ -540,7 +498,7 @@ def test_path_guard(tool_name, tool_input, blocked):
     ("tool_name", "tool_input", "cwd", "blocked"),
     [
         ("Grep", {"pattern": "x", "path": "game8"}, "/x/datasets/tennis", True),
-        ("Grep", {"pattern": "x"}, "/x/datasets/tennis", True),  # searches the cwd
+        ("Grep", {"pattern": "x"}, "/x/datasets/tennis", True),
         ("Grep", {"pattern": "x"}, "/x/datasets/tennis/game1", False),
         ("Glob", {"pattern": "Test/**"}, "/x/datasets/badminton", True),
         ("Glob", {"pattern": "**/*.csv"}, "/x/datasets/badminton", False),
@@ -568,7 +526,7 @@ def _run_hook(script: str, stdin: str) -> subprocess.CompletedProcess:
 
 
 # The scripts as Claude Code runs them: exit 0 runs the call, exit 2 blocks it
-# with the refusal on stderr. A broken payload blocks too, naming the failure.
+# with the refusal on stderr.
 HOOK_RUNS = [
     ("guard_bash.py", _payload("Bash", {"command": "uv run ruff check ."}), 0, ""),
     (
@@ -622,7 +580,6 @@ def test_hook_script_exit_code_and_stderr(script, stdin, returncode, stderr):
 
 
 def test_hook_script_sees_this_pytest_run():
-    """The real /proc: the hook finds this suite's own pytest process."""
     command = "scripts/capped.sh uv run pytest tests/test_x.py -q"
     result = _run_hook("guard_bash.py", _payload("Bash", {"command": command}))
     assert result.returncode == 2
@@ -635,4 +592,4 @@ def test_bash_hook_is_fast():
     start = time.perf_counter()
     for _ in range(1000):
         guard_bash.check_command(f"cd /repo && scripts/capped.sh uv run python {INFER}")
-    assert (time.perf_counter() - start) / 1000 < 0.005  # well under 5 ms each
+    assert (time.perf_counter() - start) / 1000 < 0.005

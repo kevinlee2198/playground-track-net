@@ -29,21 +29,17 @@ import cv2
 import numpy as np
 from scipy import ndimage
 
-HALF = 16  # crop half-size
-NEIGHBOURS = 3  # frames each side for the background median
+HALF = 16
+NEIGHBOURS = 3
 STEP = 2
 DIFF_THRESHOLD = 30
 MIN_BLOB, MAX_BLOB = 6, 200
 MAX_OFFSET = 8.0
-MOVING = 3.0  # px per frame
-# The held-out test data, as HELD_OUT_GAMES and HELD_OUT_PART in
-# training/run.py (not imported: this script runs with python -I).
+MOVING = 3.0
 HELD_OUT_NAMES = {"game8", "game9", "game10", "Test"}
 
 
 def measure_clip(clip: Path) -> list[tuple[float, ...]]:
-    """(dx, dy, vx, vy, x, y, width, height) per measured frame; the speed is
-    NaN when a neighbouring frame has no clearly visible ball."""
     with open(clip / "Label.csv", newline="") as f:
         rows = list(csv.DictReader(f))
     cache: dict[int, np.ndarray] = {}

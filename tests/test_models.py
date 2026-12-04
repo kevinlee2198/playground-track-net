@@ -10,8 +10,6 @@ from models.tracknet import TrackNet, tracknet_v5
 
 
 def _make_dummy_mdd() -> torch.nn.Module:
-    """Create a dummy MDD module that returns (enriched, attention) tuple."""
-
     class DummyMDD(torch.nn.Module):
         def forward(self, x):
             enriched = x
@@ -262,17 +260,15 @@ class TestTrackNet:
 
 class TestUpBlockEdgeCases:
     def test_odd_spatial_dims(self):
-        """UpBlock should handle spatial mismatch from odd input sizes."""
         block = UpBlock(in_channels=768, out_channels=256)
-        x = torch.randn(1, 512, 37, 65)  # odd dims
-        skip = torch.randn(1, 256, 73, 129)  # 2x odd - 1
+        x = torch.randn(1, 512, 37, 65)
+        skip = torch.randn(1, 256, 73, 129)
         out = block(x, skip)
         assert out.shape == (1, 256, 73, 129)
 
 
 class TestSkipConnections:
     def test_skip_connections_carry_information(self):
-        """Changing skip data should change the output, proving skips are connected."""
         model = UNetBackbone(in_channels=9, num_classes=3)
         model.eval()
         x = torch.randn(1, 9, 288, 512)
@@ -280,7 +276,6 @@ class TestSkipConnections:
         torch.manual_seed(42)
         out1 = model(x).detach().clone()
 
-        # Corrupt the skip connection by hooking into down1
         original_forward = model.down1.forward
 
         def corrupted_forward(inp):
@@ -289,7 +284,7 @@ class TestSkipConnections:
 
         model.down1.forward = corrupted_forward
         out2 = model(x).detach()
-        model.down1.forward = original_forward  # restore
+        model.down1.forward = original_forward
 
         assert not torch.allclose(out1, out2, atol=1e-5), (
             "Output should change when skip connections are zeroed"
@@ -298,7 +293,6 @@ class TestSkipConnections:
 
 class TestTrackNetCustomBackbone:
     def test_custom_backbone(self):
-        """TrackNet should accept a custom backbone."""
         custom = UNetBackbone(in_channels=9, num_classes=3)
         model = TrackNet(backbone=custom)
         assert model.backbone is custom
@@ -307,26 +301,20 @@ class TestTrackNetCustomBackbone:
         assert out.shape == (1, 3, 288, 512)
 
     def test_custom_mdd_module(self):
-        """TrackNet should pass input through MDD when provided.
-        MDD forward returns (enriched, attention) tuple — V5 interface.
-        """
         model = TrackNet(mdd=_make_dummy_mdd())
         assert model.mdd is not None
         assert isinstance(model.mdd, torch.nn.Module)
 
     def test_mdd_tuple_unpacked_in_forward(self):
-        """When MDD returns (enriched, attention), forward unpacks correctly."""
         model = TrackNet(mdd=_make_dummy_mdd())
         x = torch.randn(1, 9, 288, 512)
         out = model(x)
         assert out.shape == (1, 3, 288, 512)
 
     def test_mdd_plain_tensor_backward_compat(self):
-        """MDD returning a plain tensor (not tuple) still works."""
-
         class SimpleMDD(torch.nn.Module):
             def forward(self, x):
-                return x  # no attention, plain tensor
+                return x
 
         model = TrackNet(mdd=SimpleMDD())
         x = torch.randn(1, 9, 288, 512)
@@ -334,7 +322,6 @@ class TestTrackNetCustomBackbone:
         assert out.shape == (1, 3, 288, 512)
 
     def test_mdd_attention_passed_to_rstr(self):
-        """When MDD returns (enriched, attention), attention is forwarded to R-STR."""
         captured = {}
 
         class CapturingRSTR(torch.nn.Module):
@@ -353,7 +340,6 @@ class TestTrackNetCustomBackbone:
 
 class TestUNetBackboneSigmoidFlag:
     def test_default_apply_sigmoid_true(self):
-        """Default UNetBackbone still applies sigmoid — V2 backward compat."""
         model = UNetBackbone(in_channels=9, num_classes=3)
         assert model.apply_sigmoid is True
         x = torch.randn(1, 9, 288, 512)
@@ -362,16 +348,13 @@ class TestUNetBackboneSigmoidFlag:
         assert out.max() <= 1.0
 
     def test_apply_sigmoid_false_returns_raw_logits(self):
-        """With apply_sigmoid=False, output can exceed [0, 1]."""
         torch.manual_seed(42)
         model = UNetBackbone(in_channels=9, num_classes=3, apply_sigmoid=False)
         x = torch.randn(1, 9, 288, 512)
         out = model(x)
-        # Raw logits are unbounded — at least some values should be outside [0, 1]
         assert out.min() < 0.0 or out.max() > 1.0
 
     def test_shape_same_regardless_of_sigmoid(self):
-        """Output shape must be identical whether sigmoid is applied or not."""
         model_sig = UNetBackbone(in_channels=9, num_classes=3, apply_sigmoid=True)
         model_raw = UNetBackbone(in_channels=9, num_classes=3, apply_sigmoid=False)
         x = torch.randn(2, 9, 288, 512)
@@ -380,7 +363,6 @@ class TestUNetBackboneSigmoidFlag:
         assert out_sig.shape == out_raw.shape == (2, 3, 288, 512)
 
     def test_sigmoid_flag_stored_as_attribute(self):
-        """The flag should be accessible as a plain attribute for guard checks."""
         model_true = UNetBackbone(apply_sigmoid=True)
         model_false = UNetBackbone(apply_sigmoid=False)
         assert model_true.apply_sigmoid is True
@@ -389,27 +371,23 @@ class TestUNetBackboneSigmoidFlag:
 
 class TestTrackNetSigmoidGuard:
     def test_rstr_with_sigmoid_raises(self):
-        """R-STR requires raw logits — sigmoid backbone must be rejected."""
         backbone = UNetBackbone(in_channels=9, num_classes=3, apply_sigmoid=True)
         dummy_rstr = nn.Identity()
         with pytest.raises(ValueError, match="apply_sigmoid"):
             TrackNet(backbone=backbone, rstr=dummy_rstr)
 
     def test_rstr_without_sigmoid_ok(self):
-        """R-STR with apply_sigmoid=False should construct fine."""
         backbone = UNetBackbone(in_channels=9, num_classes=3, apply_sigmoid=False)
         dummy_rstr = nn.Identity()
         model = TrackNet(backbone=backbone, rstr=dummy_rstr)
         assert model.rstr is not None
 
     def test_no_rstr_with_sigmoid_ok(self):
-        """V2 mode (no R-STR) with default sigmoid is fine."""
         backbone = UNetBackbone(in_channels=9, num_classes=3, apply_sigmoid=True)
         model = TrackNet(backbone=backbone)
         assert model.rstr is None
 
     def test_default_tracknet_no_raise(self):
-        """Default TrackNet() should never raise — V2 mode."""
         model = TrackNet()
         assert model.backbone.apply_sigmoid is True
         assert model.rstr is None
@@ -417,7 +395,6 @@ class TestTrackNetSigmoidGuard:
 
 class TestIntegration:
     def test_forward_backward(self):
-        """Full forward pass + loss + backward pass."""
         model = TrackNet()
         loss_fn = WBCEFocalLoss()
 
@@ -434,7 +411,6 @@ class TestIntegration:
                 assert param.grad is not None, f"No gradient for {name}"
 
     def test_batch_size_one(self):
-        """GroupNorm should work fine with batch size 1."""
         model = TrackNet()
         x = torch.randn(1, 9, 288, 512)
         out = model(x)
@@ -443,7 +419,6 @@ class TestIntegration:
 
 class TestFactorizedAttentionLayer:
     def test_output_shape(self):
-        """Output shape matches input: (B, T*S, D)."""
         layer = FactorizedAttentionLayer(
             embed_dim=128,
             num_heads=4,
@@ -451,12 +426,11 @@ class TestFactorizedAttentionLayer:
             num_frames=3,
             num_patches=576,
         )
-        x = torch.randn(2, 1728, 128)  # B=2, T*S=3*576=1728, D=128
+        x = torch.randn(2, 1728, 128)
         out = layer(x)
         assert out.shape == (2, 1728, 128)
 
     def test_gradient_flows(self):
-        """Gradients should flow through both temporal and spatial attention."""
         layer = FactorizedAttentionLayer(
             embed_dim=128,
             num_heads=4,
@@ -471,21 +445,6 @@ class TestFactorizedAttentionLayer:
         assert x.grad.abs().sum() > 0
 
     def test_small_input(self):
-        """Verify with minimal dimensions for fast testing."""
-        layer = FactorizedAttentionLayer(
-            embed_dim=32,
-            num_heads=4,
-            ff_dim=64,
-            num_frames=3,
-            num_patches=4,
-        )
-        x = torch.randn(1, 12, 32)  # T*S=3*4=12
-        out = layer(x)
-        assert out.shape == (1, 12, 32)
-
-    def test_residual_connection(self):
-        """Output should not be identical to input but should be correlated
-        (residual connections keep them close at init)."""
         layer = FactorizedAttentionLayer(
             embed_dim=32,
             num_heads=4,
@@ -495,20 +454,29 @@ class TestFactorizedAttentionLayer:
         )
         x = torch.randn(1, 12, 32)
         out = layer(x)
-        # They should differ (attention modifies the signal)
+        assert out.shape == (1, 12, 32)
+
+    def test_residual_connection(self):
+        layer = FactorizedAttentionLayer(
+            embed_dim=32,
+            num_heads=4,
+            ff_dim=64,
+            num_frames=3,
+            num_patches=4,
+        )
+        x = torch.randn(1, 12, 32)
+        out = layer(x)
         assert not torch.allclose(x, out, atol=1e-6)
 
 
 class TestTSATTHead:
     def test_output_shape(self):
-        """TSATTHead: (B, 3, 288, 512) -> (B, 3, 288, 512)."""
         head = TSATTHead()
         x = torch.randn(2, 3, 288, 512)
         out = head(x)
         assert out.shape == (2, 3, 288, 512)
 
     def test_small_residuals_at_init(self):
-        """Zero-init output projection means initial output should be near-zero."""
         head = TSATTHead()
         x = torch.randn(1, 3, 288, 512)
         out = head(x)
@@ -517,9 +485,7 @@ class TestTSATTHead:
         )
 
     def test_gradient_flow(self):
-        """Gradients should flow from output back to input."""
         head = TSATTHead()
-        # Perturb zero-init output projection so gradients are non-zero
         with torch.no_grad():
             head.output_proj.weight.add_(0.01)
         x = torch.randn(1, 3, 288, 512, requires_grad=True)
@@ -529,21 +495,17 @@ class TestTSATTHead:
         assert x.grad.abs().sum() > 0
 
     def test_parameter_count(self):
-        """TSATTHead should be lightweight: expect ~200K-800K params.
-        Must stay small to satisfy V5 paper's 3.7% FLOP increase constraint."""
         head = TSATTHead()
         total = sum(p.numel() for p in head.parameters())
         assert 100_000 < total < 2_000_000, f"Unexpected param count: {total:,}"
 
     def test_batch_size_one(self):
-        """Should work with batch size 1."""
         head = TSATTHead()
         x = torch.randn(1, 3, 288, 512)
         out = head(x)
         assert out.shape == (1, 3, 288, 512)
 
     def test_deterministic_in_eval(self):
-        """In eval mode, same input should produce same output."""
         head = TSATTHead()
         head.eval()
         x = torch.randn(1, 3, 288, 512)
@@ -552,7 +514,6 @@ class TestTSATTHead:
         assert torch.allclose(out1, out2, atol=1e-6)
 
     def test_patchify_unpatchify_roundtrip(self):
-        """Patchify followed by unpatchify should recover the original frame."""
         head = TSATTHead()
         frame = torch.randn(1, 1, 288, 512)
         patches = head._patchify(frame)
@@ -564,8 +525,6 @@ class TestTSATTHead:
 
 class TestRSTRHead:
     def test_output_shape(self):
-        """RSTRHead: logits (B, 3, 288, 512) + attention (B, 4, 288, 512)
-        -> refined heatmaps (B, 3, 288, 512)."""
         head = RSTRHead()
         logits = torch.randn(2, 3, 288, 512)
         attention = torch.randn(2, 4, 288, 512)
@@ -573,7 +532,6 @@ class TestRSTRHead:
         assert out.shape == (2, 3, 288, 512)
 
     def test_output_in_sigmoid_range(self):
-        """Output must be in [0, 1] (sigmoid applied)."""
         head = RSTRHead()
         head.eval()
         logits = torch.randn(1, 3, 288, 512)
@@ -583,10 +541,7 @@ class TestRSTRHead:
         assert out.max() <= 1.0
 
     def test_dropout_active_in_train(self):
-        """In training mode, stochastic masking should produce different
-        outputs across calls (with high probability)."""
         head = RSTRHead()
-        # Perturb zero-init output projection so dropout effect is visible
         with torch.no_grad():
             head.tsatt.output_proj.weight.add_(0.01)
         head.train()
@@ -594,11 +549,9 @@ class TestRSTRHead:
         attention = torch.randn(1, 4, 288, 512)
         out1 = head(logits, attention)
         out2 = head(logits, attention)
-        # Dropout should cause different outputs in training
         assert not torch.allclose(out1, out2, atol=1e-6)
 
     def test_deterministic_in_inference(self):
-        """In inference mode, dropout is off, so same input -> same output."""
         head = RSTRHead()
         head.eval()
         logits = torch.randn(1, 3, 288, 512)
@@ -608,7 +561,6 @@ class TestRSTRHead:
         assert torch.allclose(out1, out2, atol=1e-6)
 
     def test_gradient_flow(self):
-        """Gradients should flow through both logits and attention inputs."""
         head = RSTRHead()
         logits = torch.randn(1, 3, 288, 512, requires_grad=True)
         attention = torch.randn(1, 4, 288, 512, requires_grad=True)
@@ -620,30 +572,22 @@ class TestRSTRHead:
         assert attention.grad.abs().sum() > 0
 
     def test_none_attention_raises(self):
-        """RSTRHead requires MDD attention; None should raise ValueError."""
         head = RSTRHead()
         logits = torch.randn(1, 3, 288, 512)
         with pytest.raises(ValueError, match="attention"):
             head(logits, None)
 
     def test_residual_uses_pre_dropout_draft(self):
-        """The residual should use pre-dropout draft_mdd, not the masked
-        version. With zero delta (at init), output should equal
-        sigmoid(draft_mdd) regardless of dropout state."""
         head = RSTRHead()
 
         logits = torch.randn(1, 3, 288, 512)
         attention = torch.randn(1, 4, 288, 512)
 
-        # Get draft_mdd by running just the fusion conv
         with torch.no_grad():
             fused = torch.cat([logits, attention], dim=1)
             draft_mdd = head.fusion_conv(fused)
             expected = torch.sigmoid(draft_mdd)
 
-        # At init, TSATTHead output projection is zero-initialized,
-        # so delta should be near-zero. In inference mode (no dropout),
-        # output should be close to sigmoid(draft_mdd).
         head.eval()
         out = head(logits, attention)
         assert torch.allclose(out, expected, atol=0.05), (
@@ -653,9 +597,6 @@ class TestRSTRHead:
 
 class TestTrackNetV5Flow:
     def test_v5_forward_with_mock_mdd_and_rstr(self):
-        """V5 flow: MDD returns (input, attention), backbone returns logits,
-        RSTR receives (logits, attention)."""
-
         class MockMDD(nn.Module):
             def forward(self, x):
                 B = x.shape[0]
@@ -676,7 +617,6 @@ class TestTrackNetV5Flow:
         assert out.shape == (1, 3, 288, 512)
 
     def test_v2_backward_compatible(self):
-        """V2 mode should still work unchanged after TrackNet update."""
         model = TrackNet()
         x = torch.randn(1, 9, 288, 512)
         out = model(x)
@@ -687,31 +627,25 @@ class TestTrackNetV5Flow:
 
 class TestTrackNetV5Factory:
     def test_factory_creates_all_components(self):
-        """tracknet_v5() should create MDD, backbone, and RSTR."""
         model = tracknet_v5()
         assert model.mdd is not None
         assert model.backbone is not None
         assert model.rstr is not None
 
     def test_backbone_input_channels(self):
-        """V5 backbone should accept 13 channels."""
         model = tracknet_v5()
-        # Inspect first conv layer input channels
         first_conv = model.backbone.down1.conv1.conv
         assert first_conv.in_channels == 13
 
     def test_backbone_no_sigmoid(self):
-        """V5 backbone should return raw logits (apply_sigmoid=False)."""
         model = tracknet_v5()
         assert not model.backbone.apply_sigmoid
 
     def test_rstr_is_rstr_head(self):
-        """RSTR component should be an RSTRHead instance."""
         model = tracknet_v5()
         assert isinstance(model.rstr, RSTRHead)
 
     def test_forward_pass(self):
-        """Full V5 forward pass: (B, 9, 288, 512) -> (B, 3, 288, 512)."""
         model = tracknet_v5()
         model.eval()
         x = torch.randn(1, 9, 288, 512)
@@ -721,14 +655,11 @@ class TestTrackNetV5Factory:
         assert out.max() <= 1.0
 
     def test_param_count_increase(self):
-        """V5 should have more params than V2 but not excessively more."""
         v2 = TrackNet()
         v5 = tracknet_v5()
         v2_params = sum(p.numel() for p in v2.parameters())
         v5_params = sum(p.numel() for p in v5.parameters())
-        # V5 adds MDD (~2 params) + backbone channel increase + RSTR (~200K-800K)
         assert v5_params > v2_params
-        # Should not more than double the V2 param count
         assert v5_params < v2_params * 2, (
             f"V5 params ({v5_params:,}) should not be >2x V2 ({v2_params:,})"
         )
@@ -736,7 +667,6 @@ class TestTrackNetV5Factory:
 
 class TestV5Integration:
     def test_end_to_end_forward_backward(self):
-        """Full V5: forward pass + WBCE loss + backward pass."""
         model = tracknet_v5()
         loss_fn = WBCEFocalLoss()
 
@@ -748,13 +678,11 @@ class TestV5Integration:
         loss = loss_fn(logits, target)
         loss.backward()
 
-        # Gradients should flow through entire V5 model
         for name, param in model.named_parameters():
             if param.requires_grad:
                 assert param.grad is not None, f"No gradient for {name}"
 
     def test_v2_still_works(self):
-        """V2 model must still work after V5 additions."""
         model = TrackNet()
         x = torch.randn(1, 9, 288, 512)
         out = model(x)
@@ -763,7 +691,6 @@ class TestV5Integration:
         assert out.max() <= 1.0
 
     def test_v5_output_range(self):
-        """V5 output should be in [0, 1] (sigmoid at end of R-STR)."""
         model = tracknet_v5()
         model.eval()
         x = torch.randn(1, 9, 288, 512)
@@ -772,8 +699,6 @@ class TestV5Integration:
         assert out.max() <= 1.0
 
     def test_weight_transfer_shape_compatibility(self):
-        """V2 backbone weights (except first conv) should be shape-compatible
-        with V5 backbone for weight transfer."""
         v2_backbone = UNetBackbone(in_channels=9, num_classes=3)
         v5_backbone = UNetBackbone(in_channels=13, num_classes=3, apply_sigmoid=False)
 
@@ -786,7 +711,6 @@ class TestV5Integration:
                 if v2_state[key].shape != v5_state[key].shape:
                     mismatches.append(key)
 
-        # Only the first conv layer should differ (9ch -> 13ch)
         assert len(mismatches) == 1, f"Expected 1 mismatch, got: {mismatches}"
         assert "down1.conv1.conv.weight" in mismatches[0]
 

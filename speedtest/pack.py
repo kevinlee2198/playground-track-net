@@ -1,10 +1,8 @@
 """Weight packs for the browser speed test (speedtest/static/).
 
 The page rebuilds the V2 U-Net in TensorFlow.js and times it. A pack gives it,
-for each model width, random weights, the model's output on a fixed input (so
-the page can check that it computes the same function as PyTorch) and the
-model's cost. The weights are random on purpose: speed does not depend on
-their values, and no trained model leaves this machine.
+for each model width, random weights, the model's output on a fixed input and
+the model's cost.
 
     scripts/capped.sh uv run python -m speedtest.pack --out <dir> [--base64]
 
@@ -30,21 +28,13 @@ import torch.nn as nn
 from models.backbone import UNetBackbone
 
 HEIGHT, WIDTH, IN_CHANNELS = 288, 512, 9
-# Name in the page and the manifest -> width of the first level. 64 is V2.
 VARIANTS = {"w16": 16, "w32": 32, "v2": 64}
-# The reference output is the model's output at every REFERENCE_STRIDE-th
-# pixel, starting half a stride in.
 REFERENCE_STRIDE = 16
-# As base64 text 16 MiB, half of the 32 MiB a published page allows per file.
 CHUNK_BYTES = 12 * 1024 * 1024
 
 
 def fixed_input(height: int, width: int, channels: int) -> np.ndarray:
-    """The fixed input, as (1, channels, height, width) float32 in [0, 1].
-
-    `fixedInput` in static/pack_math.js computes the same values: keep the two
-    in step.
-    """
+    """The fixed input, as (1, channels, height, width) float32 in [0, 1]."""
     c, y, x = np.meshgrid(
         np.arange(channels), np.arange(height), np.arange(width), indexing="ij"
     )
@@ -54,8 +44,7 @@ def fixed_input(height: int, width: int, channels: int) -> np.ndarray:
 
 def random_model(base_channels: int, seed: int) -> UNetBackbone:
     """A model with every parameter random, the GroupNorm scales and shifts
-    and the head's bias included: at their initial 1 and 0 the reference would
-    not notice a page that ignored them."""
+    and the head's bias included."""
     torch.manual_seed(seed)
     model = UNetBackbone(in_channels=IN_CHANNELS, base_channels=base_channels)
     with torch.no_grad():
@@ -90,7 +79,7 @@ def reference_output(
     (row, column, heatmap) order, which is the order TensorFlow.js stores its
     output in."""
     frames = torch.from_numpy(fixed_input(height, width, IN_CHANNELS))
-    heatmaps = model(frames)[0]  # (heatmap, row, column)
+    heatmaps = model(frames)[0]
     start = stride // 2
     sampled = heatmaps[:, start::stride, start::stride].permute(1, 2, 0)
     return [round(value, 6) for value in sampled.flatten().tolist()]

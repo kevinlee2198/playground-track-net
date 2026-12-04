@@ -1,59 +1,41 @@
-// The speed-test page. It times the V2 U-Net (model.js) on this device's
-// graphics chip through TensorFlow.js: every width in the weight pack,
-// smallest first, on the first backend in BACKENDS that works. Each output is
-// checked against PyTorch's. Every result is saved before the next network
-// starts, so a browser that gives up part of the way through still leaves the
-// earlier ones.
 "use strict";
 
-// In order of preference.
 const BACKENDS = [
   { name: "webgpu", label: "WebGPU" },
   { name: "webgl", label: "WebGL" },
 ];
 const HEATMAPS = 3;
-const FRAME_BUDGET_MS = 1000 / 30; // a live overlay at 30 frames a second
-// After the first pass, which also compiles the shaders: at least minRuns
-// passes, then more until maxRuns or budgetMs, whichever comes first.
+const FRAME_BUDGET_MS = 1000 / 30;
 const TIMING = { minRuns: 3, maxRuns: 40, budgetMs: 6000 };
 const RUN_TIMEOUT_MS = 120000;
-const START_TIMEOUT_MS = 30000; // for a backend to start
-const SAVE_TIMEOUT_MS = 10000; // for the store to take one record
-const SAVE_RETRY_MS = 1000; // before the one more try the store asks for after a refusal
-const DOWNLOAD_TIMEOUT_MS = 120000; // for one file of the pack
-const MAX_GPU_ERRORS_KEPT = 10; // a record has a size limit; the count is kept in full
+const START_TIMEOUT_MS = 30000;
+const SAVE_TIMEOUT_MS = 10000;
+const SAVE_RETRY_MS = 1000;
+const DOWNLOAD_TIMEOUT_MS = 120000;
+const MAX_GPU_ERRORS_KEPT = 10;
 const HIDDEN_MESSAGE = "the page was hidden or the screen locked: keep it open and in front";
-// Once a network takes longer than this on a backend, the wider ones are not
-// tried there: they would take minutes and say nothing new.
 const SKIP_WIDER_MS = 1000;
-// A pass during which the page was hidden (another tab, a locked screen) is
-// not a measurement. More than this many in one timing and it is given up.
 const MAX_HIDDEN_PASSES = 5;
 const SUSTAIN = { seconds: 180, bucketSeconds: 15 };
-// Largest difference from PyTorch's heatmaps, which are in [0, 1]. Full
-// float32 arithmetic stays far below MATCHES; a phone's WebGL works in half
-// precision and lands between the two.
 const MATCHES = 2e-3;
 const CLOSE = 5e-2;
 
 const el = (id) => document.getElementById(id);
 const state = {
   session: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-  run: 0, // presses of Run, so a second run does not overwrite the first's records
-  sustains: 0, // the same for the three-minute run
+  run: 0,
+  sustains: 0,
   manifest: null,
-  weights: {}, // variant name -> its weight files, joined
+  weights: {},
   rows: [],
   busy: false,
   stop: false,
   saved: 0,
   saveFailed: false,
-  hides: 0, // times the page became hidden
-  awake: null, // whether the browser agreed to keep the screen on
-  chip: null, // the graphics chip, as the backend in use names it
-  lock: null, // the screen wake lock, while a test runs
-  // Errors the graphics chip reported outside any call, for the network being
-  // timed: the first MAX_GPU_ERRORS_KEPT of them, and how many there were.
+  hides: 0,
+  awake: null,
+  chip: null,
+  lock: null,
   gpuErrors: [],
   gpuErrorCount: 0,
 };
@@ -82,8 +64,6 @@ function variantLabel(variant) {
   return `${variantName(variant)}, ${gmacsText(variant)}`;
 }
 
-// The backend and the variant a result row names (no variant on a row for a
-// backend that did not start).
 function backendOf(row) {
   return BACKENDS.find((backend) => backend.name === row.backend);
 }
@@ -92,7 +72,6 @@ function variantOf(row) {
   return state.manifest.variants.find((variant) => variant.name === row.variant);
 }
 
-// Rejects with an error marked `timedOut` if `promise` has not settled in time.
 function withTimeout(promise, ms, what) {
   let timer;
   const late = new Promise((_, reject) => {
@@ -106,11 +85,6 @@ function pause(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// ---- Saving ----------------------------------------------------------------
-
-// The page's shared store when it is published as an artifact, where Claude
-// reads the results; null anywhere else. Asked for on the first save, so a
-// host without one cannot stop the page from starting.
 let store = null;
 function getStore() {
   if (!store) {
@@ -123,13 +97,8 @@ function getStore() {
   return store;
 }
 
-// One write at a time. Returns a promise that settles when this record has
-// been written or has failed; it never rejects. A write the store does not
-// answer within SAVE_TIMEOUT_MS counts as failed, so one lost answer neither
-// holds up the records behind it nor leaves the page saying all was saved.
 let saving = Promise.resolve();
 function save(collection, id, data) {
-  // Through JSON, so the record holds nothing the store refuses (NaN, undefined).
   const record = JSON.parse(
     JSON.stringify({ session: state.session, at: new Date().toISOString(), ...data }),
   );
@@ -143,8 +112,6 @@ function save(collection, id, data) {
       try {
         await write();
       } catch (error) {
-        // One more try after a refusal, as the store asks. Not after a
-        // timeout: that write may still land, and two must not overlap.
         if (error?.timedOut) throw error;
         await pause(SAVE_RETRY_MS);
         await write();
@@ -166,8 +133,6 @@ function drawSaved() {
     el("saved").textContent = "Results saved where Claude can read them.";
   }
 }
-
-// ---- The device ------------------------------------------------------------
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) state.hides += 1;
@@ -217,8 +182,6 @@ function drawDevice() {
   el("device").textContent = parts.join(" ");
 }
 
-// What the backend in use says it runs on. The same chip can be named
-// differently by the two backends, and a laptop can have two chips.
 function backendFacts(backend) {
   const facts = { gpu: null };
   try {
@@ -232,13 +195,9 @@ function backendFacts(backend) {
       facts.gpu = gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
       facts.float32 = tf.env().getBool("WEBGL_RENDER_FLOAT32_ENABLED");
     }
-  } catch {
-    // An internal of TensorFlow.js that is not where it was: the row goes without.
-  }
+  } catch {}
   return facts;
 }
-
-// ---- Loading and running ---------------------------------------------------
 
 async function fetchOk(url) {
   const response = await fetch(url);
@@ -246,9 +205,6 @@ async function fetchOk(url) {
   return response;
 }
 
-// The whole of `url`, as `read` takes it from the response. A phone's
-// connection drops and stalls, so a failure or DOWNLOAD_TIMEOUT_MS without an
-// answer gets one more try.
 async function download(url, read) {
   const get = () => withTimeout(fetchOk(url).then(read), DOWNLOAD_TIMEOUT_MS, url);
   try {
@@ -277,8 +233,6 @@ async function loadTensors(variant) {
 }
 
 async function selectBackend(backend) {
-  // TensorFlow.js names a backend as the one in use before it has started
-  // it, so the name alone does not say that one is running.
   if (tf.getBackend() === backend.name && tf.engine().backendInstance) return;
   try {
     let started;
@@ -289,8 +243,6 @@ async function selectBackend(backend) {
     }
     if (!started) throw new Error(`${backend.label} is not available in this browser`);
   } catch (error) {
-    // A start that failed or is still pending makes TensorFlow.js refuse
-    // every later call, on any backend, until the engine is reset.
     releaseBackend();
     throw error;
   }
@@ -314,15 +266,11 @@ function watchDevice() {
         if (info.reason !== "destroyed") noteGpuError(`device lost: ${info.message}`);
       });
     }
-  } catch {
-    // An internal of TensorFlow.js that is not where it was: the rows go without.
-  }
+  } catch {}
 }
 
-// Drop every backend started, with everything it holds on the graphics chip.
 // TensorFlow.js keeps the buffers of freed tensors for reuse and never gives
-// them back, so without this the memory of every network tried would add up,
-// and a phone ends a page that holds too much.
+// them back.
 function releaseBackend() {
   const engine = tf.engine();
   const devices = Object.values(engine.registry || {})
@@ -333,8 +281,7 @@ function releaseBackend() {
 }
 
 // One pass: the network, then the heatmaps read back from the graphics chip,
-// which is what makes the browser finish the work and what an app would wait
-// for. `hidden` says the page was out of sight for some of it.
+// which is what makes the browser finish the work.
 async function runOnce(model, input) {
   const hides = state.hides;
   const hiddenAtStart = document.hidden;
@@ -349,8 +296,6 @@ async function runOnce(model, input) {
   }
 }
 
-// Build `variant` on `backend`, hand it and the fixed input to `use`, and
-// release the backend afterwards, which frees both.
 async function withModel(backend, variant, use) {
   try {
     const tensors = await loadTensors(variant);
@@ -387,24 +332,18 @@ async function measure(backend, variant, model, input) {
       throw new Error(HIDDEN_MESSAGE);
     }
   }
-  // The last pass is checked as well as the first: a chip that has run out
-  // of memory part of the way can skip work, which is fast and wrong.
   const firstError = check(first);
   return {
     ...backendFacts(backend),
     firstMs: first.ms,
     ...PackMath.summarize(times),
     hiddenPasses,
-    maxError: Math.max(firstError.max, check(last).max), // NaN if either is
+    maxError: Math.max(firstError.max, check(last).max),
     meanError: firstError.mean,
     memory: tf.memory(),
   };
 }
 
-// Time `variant` on `backend`. A failure while the page was out of sight
-// says nothing about the device (the browser suspends the graphics chip and
-// fires every timer late), so the network is run once more when the page is
-// back. An error marked `interruption` is one the backend is not to blame for.
 async function timeNetwork(backend, variant) {
   try {
     await loadTensors(variant);
@@ -427,13 +366,10 @@ async function timeNetwork(backend, variant) {
   }
 }
 
-// The output is PyTorch's, to within what half precision costs, and the
-// graphics chip reported no error while making it. False for NaN.
 function rightOutput(row) {
   return row.maxError <= CLOSE && !row.gpuErrorCount;
 }
 
-// A row with a timing that can be believed.
 function usable(row) {
   return !row.error && !row.skipped && rightOutput(row);
 }
@@ -445,7 +381,6 @@ async function runAll() {
   el("rows").replaceChildren();
   el("sustain").hidden = true;
   drawDevice();
-  // Every record has an id of its own, so no document is ever written twice.
   save("sessions", `${state.session}-${state.run}`, { run: state.run, ...describeDevice() });
   for (const backend of BACKENDS) {
     try {
@@ -454,7 +389,7 @@ async function runAll() {
       await addRow({ backend: backend.name, error: message(error) });
       continue;
     }
-    let stop = null; // why the wider networks are not run, once one says so
+    let stop = null;
     for (const variant of state.manifest.variants) {
       const row = {
         backend: backend.name,
@@ -467,8 +402,6 @@ async function runAll() {
         continue;
       }
       setStatus(`${backend.label}: timing ${variantLabel(variant)}`);
-      // Saved before the network runs: if the browser ends the page during
-      // it, an attempt without a result says which network that was.
       await save("attempts", `${state.session}-${state.run}-${backend.name}-${variant.name}`, {
         run: state.run,
         backend: backend.name,
@@ -495,20 +428,12 @@ async function runAll() {
       }
       await addRow(row);
     }
-    // A later backend is a fallback for one that does not work. It is not
-    // tried once this one has timed a network (it would add nothing, and
-    // WebGL holds several times the memory), nor when a network here was
-    // stopped by a hidden page or a failed download, which says nothing
-    // against this backend.
     if (state.rows.some((row) => row.interruption || usable(row))) break;
   }
-  // The backend started above, if no network got as far as using it.
   if (tf.engine().backendInstance) releaseBackend();
   setStatus("Done.");
   offerSustained();
 }
-
-// ---- Results ---------------------------------------------------------------
 
 function cell(text, className) {
   const td = document.createElement("td");
@@ -524,7 +449,6 @@ function checkCell({ maxError, gpuErrors, gpuErrorCount }) {
   return cell(`wrong: off by up to ${maxError.toFixed(2)}`, "bad");
 }
 
-// Show the row and save it. Resolves once the save has succeeded or failed.
 function addRow(row) {
   state.rows.push(row);
   const saved = save("runs", `${state.session}-${state.run}-${row.backend}-${row.variant || "start"}`, {
@@ -534,7 +458,6 @@ function addRow(row) {
   const backend = backendOf(row);
   const variant = variantOf(row);
   const tr = document.createElement("tr");
-  // The network, with what it ran on and its cost on a second line.
   const network = cell(variant ? variantName(variant) : "All sizes");
   const detail = document.createElement("small");
   detail.textContent = variant ? `${backend.label} · ${gmacsText(variant)}` : backend.label;
@@ -558,14 +481,10 @@ function addRow(row) {
   return saved;
 }
 
-// ---- The three-minute run --------------------------------------------------
-
 function timedRows() {
   return state.rows.filter(usable);
 }
 
-// Offer every row that ran and gave the right output, starting on the largest
-// network that kept up with 30 frames a second, or failing that the fastest.
 function offerSustained() {
   const rows = timedRows();
   if (!rows.length) return;
@@ -651,19 +570,13 @@ async function runSustained() {
   setStatus(outcome + dropped);
 }
 
-// ---- Controls --------------------------------------------------------------
-
-// Ask the browser to keep the screen on. Asked again each time the page
-// comes back to the front during a test, since hiding it drops the lock.
 async function keepAwake() {
   let lock = null;
   try {
     lock = await navigator.wakeLock.request("screen");
-  } catch {
-    // Not offered or refused: the test still runs.
-  }
+  } catch {}
   if (lock && !state.busy) {
-    lock.release().catch(() => {}); // the test ended while the browser was answering
+    lock.release().catch(() => {});
     return;
   }
   state.lock = lock;
@@ -676,7 +589,6 @@ function setBusy(busy) {
   el("sustain-run").disabled = busy;
 }
 
-// Run `task` with the buttons off and the screen kept on; show what stopped it.
 async function guarded(task) {
   if (state.busy) return;
   setBusy(true);

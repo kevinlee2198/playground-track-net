@@ -1,5 +1,3 @@
-"""End-to-end: train, evaluate and infer on the miniature tennis dataset."""
-
 import argparse
 import csv
 import logging
@@ -56,7 +54,6 @@ CONFIG = Path(__file__).parents[1] / "configs" / "default.yaml"
 
 
 def _config_for(tennis_root, **data_overrides):
-    """The default config pointed at the miniature dataset."""
     config = load_config(CONFIG)
     config["data"] = {
         "format": "tennis",
@@ -68,10 +65,7 @@ def _config_for(tennis_root, **data_overrides):
 
 
 def _fast_settings(tmp_path) -> dict:
-    """Config keys that train for a few steps at low resolution on CPU or GPU,
-    writing under ``tmp_path``."""
     return {
-        # Small for speed; the U-Net is fully convolutional.
         "input_size": [128, 72],
         "batch_size": 2,
         "num_workers": 0,
@@ -86,13 +80,11 @@ def _fast_settings(tmp_path) -> dict:
 
 
 def _fast_training_config(tennis_root, tmp_path, **overrides):
-    """The tennis config with ``_fast_settings``, then ``overrides``."""
     return _config_for(tennis_root) | _fast_settings(tmp_path) | overrides
 
 
 @pytest.mark.parametrize("background", [False, True])
 def test_train_evaluate_infer_roundtrip(tennis_root, tmp_path, background):
-    # The default has the flip off; this test keeps it in a real training step.
     config = _fast_training_config(
         tennis_root,
         tmp_path,
@@ -149,7 +141,7 @@ def test_training_with_mixup_trains_and_validates(
         mixup_alpha=0.5,
     )
     run_training(config)
-    assert calls == [0.5, 0.5]  # once per training step
+    assert calls == [0.5, 0.5]
     checkpoint = torch.load(
         tmp_path / "checkpoints" / "e2e" / "latest.pt", weights_only=True
     )
@@ -157,8 +149,6 @@ def test_training_with_mixup_trains_and_validates(
 
 
 class _RecordingModel(nn.Module):
-    """Records every input it is given and finds no ball."""
-
     def __init__(self):
         super().__init__()
         self.inputs: list[torch.Tensor] = []
@@ -170,8 +160,6 @@ class _RecordingModel(nn.Module):
 
 
 def test_inference_appends_the_videos_median_background(tmp_path, monkeypatch):
-    # A fixed scene with a bright square that moves every frame: its median is
-    # the scene, which zeros, the first frame or the mean would not match.
     rng = np.random.default_rng(0)
     scene = rng.integers(0, 200, (72, 128, 3), dtype=np.uint8)
     video = tmp_path / "frames"
@@ -181,7 +169,6 @@ def test_inference_appends_the_videos_median_background(tmp_path, monkeypatch):
         img[20:28, 8 + 16 * i : 16 + 16 * i] = 255
         cv2.imwrite(str(video / f"{i:04d}.png"), img)
     model = _RecordingModel()
-    # run_inference imports load_model from models when it runs.
     monkeypatch.setattr(
         "models.load_model", lambda path, device: (model, {"background_frame": True})
     )
@@ -202,7 +189,7 @@ def test_inference_appends_the_videos_median_background(tmp_path, monkeypatch):
     background = median_frame(frames[i] for i in background_indices(len(frames)))
     assert not np.allclose(background, frames[0])
     assert not np.allclose(background, np.mean(frames, axis=0))
-    assert len(model.inputs) == 3  # frames 0-2, 3-5 and 6 padded with itself
+    assert len(model.inputs) == 3
     for k, x in enumerate(model.inputs):
         assert x.shape == (1, 12, 288, 512)
         window = [frames[min(3 * k + j, len(frames) - 1)] for j in range(3)]
@@ -211,13 +198,6 @@ def test_inference_appends_the_videos_median_background(tmp_path, monkeypatch):
 
 
 class _MixingModel(nn.Module):
-    """A stand-in for TrackNet whose heatmaps depend on every image of a window.
-
-    Heatmap j is 0.8 of frame j's grey level (less the background's, when the
-    window has one) plus 0.2 of frame j - 1's, cyclically, so the padding of a
-    clip's last window changes its heatmaps. A white square gives a peak.
-    """
-
     def forward(self, x):
         b, c, h, w = x.shape
         grey = x.view(b, c // 3, 3, h, w).mean(dim=2)
@@ -243,7 +223,6 @@ def _infer_args(source: Path, out_csv: Path, *extra: str) -> argparse.Namespace:
 
 
 def _use_model(monkeypatch, model: nn.Module, background: bool) -> None:
-    # run_inference imports load_model from models when it runs.
     monkeypatch.setattr(
         "models.load_model",
         lambda path, device: (model, {"background_frame": background}),
@@ -251,10 +230,6 @@ def _use_model(monkeypatch, model: nn.Module, background: bool) -> None:
 
 
 def _list_based_inference(source: Path, model, background: bool, out_csv: Path):
-    """A reference for run_inference that holds every frame of the source
-    (extract_frames), cuts them into windows (create_sliding_windows), runs the
-    model on each, trims the detections to the frame count, then tracks and writes
-    the CSV as run_inference does."""
     frames, metadata = extract_frames(str(source))
     orig_w, orig_h = metadata["original_width"], metadata["original_height"]
     bg = None
@@ -291,7 +266,6 @@ def _list_based_inference(source: Path, model, background: bool, out_csv: Path):
 def test_streaming_inference_matches_the_list_based_path(
     tmp_path, monkeypatch, name, num_frames, background
 ):
-    # 61 frames take 50 of them for the background; 8 pad the last window.
     source = write_moving_square_clip(tmp_path / name, num_frames)
     model = _MixingModel()
     _use_model(monkeypatch, model, background)
@@ -302,8 +276,6 @@ def test_streaming_inference_matches_the_list_based_path(
     assert streamed == (tmp_path / "listed.csv").read_text()
     rows = list(csv.DictReader(streamed.splitlines()))
     assert len(rows) == num_frames
-    # The square is found, except against the background of a one-frame clip,
-    # which is that frame.
     found = any(row["Visibility"] == "1" for row in rows)
     assert found == (num_frames > 1 or not background)
 
@@ -311,10 +283,6 @@ def test_streaming_inference_matches_the_list_based_path(
 def test_infer_fills_a_short_gap_in_a_track_but_does_not_join_far_clusters(
     tmp_path,
 ):
-    """On a 320-wide frame: a cluster on the left, three missing frames, then a
-    track on the right, 260 px (65 px per frame) from the cluster, which is
-    faster than the fill allows. The track then misses two frames while moving
-    5 px per frame, which is filled."""
     left = [(20.0, 90.0, 0.9), (25.0, 90.0, 0.9), (30.0, 90.0, 0.9)]
     right = [(290.0, 90.0, 0.9), (285.0, 90.0, 0.9), (280.0, 90.0, 0.9)]
     right_on = [(265.0, 90.0, 0.9), (260.0, 90.0, 0.9)]
@@ -331,11 +299,6 @@ def test_infer_fills_a_short_gap_in_a_track_but_does_not_join_far_clusters(
 
 
 class _LiveCounter:
-    """How many of the objects given to ``track`` are alive, now and at most at
-    once. Each is counted until it is freed (weakref.finalize; CPython frees an
-    object as soon as nothing refers to it any more); one tracked twice counts
-    once."""
-
     def __init__(self):
         self.alive: set[int] = set()
         self.max = 0
@@ -349,9 +312,6 @@ class _LiveCounter:
 
 
 class _CountingModel(_MixingModel):
-    """_MixingModel, counting the inputs it is given and the outputs it returns
-    while they are alive."""
-
     def __init__(self):
         super().__init__()
         self.inputs = _LiveCounter()
@@ -366,17 +326,13 @@ class _CountingModel(_MixingModel):
 
 @pytest.mark.parametrize("background", [False, True])
 def test_inference_holds_only_a_few_frames_at_once(tmp_path, monkeypatch, background):
-    # Counts what infer holds of the video while it runs: the preprocessed
-    # frames, the windows built from them (copies), the model's inputs and
-    # outputs, and what the heatmap rows the detections are taken from are views
-    # of (the output tensor on CPU, its copy on CUDA).
     frames, windows, heatmaps = _LiveCounter(), _LiveCounter(), _LiveCounter()
     frames_alive_per_window: list[int] = []
     preprocess = video_preprocess.preprocess_frame
     concatenate = video_preprocess._concatenate
 
     def to_coordinates(hm, **kwargs):
-        assert hm.base is not None  # a row of the window's heatmaps
+        assert hm.base is not None
         heatmaps.track(hm.base)
         return heatmap_to_coordinates(hm, **kwargs)
 
@@ -397,12 +353,8 @@ def test_inference_holds_only_a_few_frames_at_once(tmp_path, monkeypatch, backgr
     with open(tmp_path / "pred.csv") as f:
         assert len(list(csv.DictReader(f))) == 200
     assert model.calls == 67
-    # A window holds three frames. A background model first holds the 50 frames
-    # its median is taken over, and has freed them when the first window is built.
     assert 3 <= frames.max <= 6 + (50 if background else 0)
     assert max(frames_alive_per_window) <= 6
-    # The next window, input, output and heatmaps are made while the loop still
-    # refers to the last ones.
     for counter in (windows, model.inputs, model.outputs, heatmaps):
         assert 1 <= counter.max <= 2
 
@@ -411,8 +363,6 @@ def test_inference_holds_only_a_few_frames_at_once(tmp_path, monkeypatch, backgr
 def test_inference_decodes_the_video_once_or_three_times_with_a_background(
     tmp_path, monkeypatch, background, passes
 ):
-    # The container claims 810,570 frames for 61: the frame count a background
-    # model's frames are chosen by must come from decoding.
     video = write_moving_square_clip(tmp_path / "clip.mp4", 61)
     model = _MixingModel()
     _use_model(monkeypatch, model, background)
@@ -436,9 +386,6 @@ def test_inference_decodes_the_video_once_or_three_times_with_a_background(
 def test_background_inference_refuses_a_video_that_decodes_differently(
     tmp_path, monkeypatch, short_pass, then
 ):
-    # Pass 1 counts 9 frames, pass 2 collects the background's frames, pass 3
-    # runs the model; either ending a frame early must stop infer before it
-    # writes anything.
     video = write_moving_square_clip(tmp_path / "clip.mp4", 9)
     _use_model(monkeypatch, _MixingModel(), True)
     spy_on_video_capture(monkeypatch, short_pass=(short_pass, 8))
@@ -455,17 +402,13 @@ def test_background_inference_refuses_a_video_that_decodes_differently(
 def test_background_inference_stops_as_soon_as_the_model_pass_has_more_frames(
     tmp_path, monkeypatch, counted
 ):
-    # Pass 1 counts fewer frames than the 9 the model pass yields: infer stops at
-    # the window that goes past the count (the third for 7), before the model
-    # sees it. Counting 0 builds no background, and a 12-channel model would fail
-    # on the 9-channel windows.
     video = write_moving_square_clip(tmp_path / "clip.mp4", 9)
     model = _CountingModel()
     _use_model(monkeypatch, model, True)
     stats = spy_on_video_capture(monkeypatch, short_pass=(1, counted))
     with pytest.raises(RuntimeError) as raised:
         run_inference(_infer_args(video, tmp_path / "pred.csv"))
-    stopped_at = 3 * (counted // 3 + 1)  # the end of the window past the count
+    stopped_at = 3 * (counted // 3 + 1)
     assert str(raised.value) == (
         f"{video} decoded to {counted} frames when counted for the background "
         f"frame, but to at least {stopped_at} frames when run through the model: "
@@ -477,8 +420,6 @@ def test_background_inference_stops_as_soon_as_the_model_pass_has_more_frames(
 
 
 def test_inference_releases_the_video_when_the_model_fails(tmp_path, monkeypatch):
-    # The traceback refers to run_inference's frame and so to the suspended
-    # frame reader; the capture must not wait for it to be dropped.
     class FailingModel(_MixingModel):
         def forward(self, x):
             raise RuntimeError("model failed")
@@ -488,13 +429,12 @@ def test_inference_releases_the_video_when_the_model_fails(tmp_path, monkeypatch
     stats = spy_on_video_capture(monkeypatch)
     with pytest.raises(RuntimeError, match="model failed") as raised:
         run_inference(_infer_args(video, tmp_path / "pred.csv"))
-    assert raised.traceback  # still held
+    assert raised.traceback
     assert stats == {"passes": 1, "open": 0}
 
 
 @pytest.mark.parametrize("background", [False, True])
 def test_inference_on_a_video_that_decodes_no_frames(tmp_path, monkeypatch, background):
-    # The file opens, but no frame decodes in any pass: a CSV with no rows.
     video = write_moving_square_clip(tmp_path / "clip.mp4", 9)
     model = _CountingModel()
     _use_model(monkeypatch, model, background)
@@ -507,7 +447,6 @@ def test_inference_on_a_video_that_decodes_no_frames(tmp_path, monkeypatch, back
 
 
 def test_inference_writes_the_annotated_video(tmp_path, monkeypatch):
-    # Its frame size and rate are the source's, from read_source_info.
     video = write_moving_square_clip(tmp_path / "clip.mp4", 9)
     out_video = tmp_path / "annotated.mp4"
     _use_model(monkeypatch, _MixingModel(), False)
@@ -546,7 +485,7 @@ def _trainer_checkpoint(tmp_path, config: dict) -> Path:
     return path
 
 
-@pytest.mark.parametrize("trained_with", [True, None])  # None: saved before the key
+@pytest.mark.parametrize("trained_with", [True, None])
 def test_evaluation_follows_the_checkpoints_background_frame(
     tennis_root, tmp_path, caplog, trained_with
 ):
@@ -561,7 +500,7 @@ def test_evaluation_follows_the_checkpoints_background_frame(
     with caplog.at_level(logging.INFO, logger="training.run"):
         result = run_evaluation(config, checkpoint, split="val")
     assert result["frames"] == 6
-    assert config["background_frame"] is not trained  # the caller's dict is untouched
+    assert config["background_frame"] is not trained
     assert _background_warnings(caplog) == [
         f"{checkpoint} was trained with background_frame={trained}; the config "
         f"says {not trained}. Using the checkpoint's value."
@@ -581,7 +520,7 @@ def test_evaluation_of_bare_state_dict_has_no_background_frame(
         f"{weights} is a bare state dict, loaded as the 9-channel model; the "
         "config says background_frame=True. Using no background frame."
     ]
-    assert "was trained with" not in caplog.text  # its training config is unknown
+    assert "was trained with" not in caplog.text
 
 
 def test_evaluation_of_matching_checkpoint_does_not_warn(tennis_root, tmp_path, caplog):
@@ -601,8 +540,8 @@ def test_fresh_run_refuses_to_overwrite_existing_checkpoint(tennis_root, tmp_pat
         run_training(config)
     assert str(latest) in str(err.value)
     assert "experiment_name" in str(err.value)
-    assert latest.stat().st_size == 0  # untouched
-    assert not (tmp_path / "runs").exists()  # refused before anything was created
+    assert latest.stat().st_size == 0
+    assert not (tmp_path / "runs").exists()
 
 
 def _config_change_warnings(caplog) -> list[str]:
@@ -624,7 +563,6 @@ def test_resume_into_existing_run_is_allowed(tennis_root, tmp_path, caplog):
         run_training(config, resume=latest)
     checkpoint = torch.load(latest, weights_only=True)
     assert (checkpoint["epoch"], checkpoint["global_step"]) == (2, 4)
-    # Only epochs and max_steps changed, and those are meant to change on resume.
     assert _config_change_warnings(caplog) == []
 
 
@@ -651,7 +589,7 @@ def test_resume_with_unchanged_config_does_not_warn(tennis_root, tmp_path, caplo
     run_training(config)
     with caplog.at_level(logging.INFO, logger="training.run"):
         run_training(config, resume=tmp_path / "checkpoints" / "e2e" / "latest.pt")
-    assert "Resumed from" in caplog.text  # the resume did happen
+    assert "Resumed from" in caplog.text
     assert _config_change_warnings(caplog) == []
 
 
@@ -697,7 +635,7 @@ def test_resume_from_missing_file_says_so(tennis_root, tmp_path, existing_run):
     with pytest.raises(FileNotFoundError) as err:
         run_training(config, resume=typo)
     assert str(err.value) == f"resume checkpoint {typo} does not exist"
-    assert sorted(checkpoints.rglob("*")) == before  # nothing created
+    assert sorted(checkpoints.rglob("*")) == before
     assert not (tmp_path / "runs").exists()
 
 
@@ -711,7 +649,7 @@ def test_resume_from_directory_says_so(tennis_root, tmp_path):
     assert str(err.value) == (
         f"resume checkpoint {run_dir} is a directory, not a checkpoint file"
     )
-    assert list(checkpoints.rglob("*")) == [run_dir]  # nothing created
+    assert list(checkpoints.rglob("*")) == [run_dir]
     assert not (tmp_path / "runs").exists()
 
 
@@ -728,7 +666,7 @@ def test_resume_from_own_best_refuses_to_replace_latest(tennis_root, tmp_path):
         f"continuing from {best} would replace this run's own {latest}: set a "
         "new experiment_name to branch a new run from it"
     )
-    assert latest.read_bytes() == b"latest"  # untouched
+    assert latest.read_bytes() == b"latest"
     assert not (tmp_path / "runs").exists()
 
 
@@ -752,21 +690,18 @@ def test_resume_refuses_to_overwrite_another_experiments_checkpoint(
     assert str(latest_b) in str(err.value)
     assert str(latest_a) in str(err.value)
     assert "experiment_name" in str(err.value)
-    assert latest_b.read_bytes() == before  # untouched
+    assert latest_b.read_bytes() == before
 
-    # An experiment with no checkpoint yet may start from another run's.
     run_training(config("c", epochs=2, max_steps=4), resume=latest_a)
     checkpoint = torch.load(checkpoints / "c" / "latest.pt", weights_only=True)
     assert (checkpoint["epoch"], checkpoint["global_step"]) == (2, 4)
 
-    # Its own latest.pt, named through a symlink, is the same file.
     link = tmp_path / "link.pt"
     link.symlink_to(latest_a)
     run_training(config("a", epochs=2, max_steps=4), resume=link)
     checkpoint = torch.load(latest_a, weights_only=True)
     assert (checkpoint["epoch"], checkpoint["global_step"]) == (2, 4)
 
-    # And so is a path relative to the working directory.
     monkeypatch.chdir(tmp_path)
     run_training(
         config("a", epochs=3, max_steps=6), resume=Path("checkpoints/a/latest.pt")
@@ -775,15 +710,12 @@ def test_resume_refuses_to_overwrite_another_experiments_checkpoint(
     assert (checkpoint["epoch"], checkpoint["global_step"]) == (3, 6)
 
 
-class _PassedTheGuard(Exception):
-    """Raised by a stubbed dataset build: run_training got past its resume guard."""
+class _PassedTheGuard(Exception): ...
 
 
 def test_resume_through_symlinked_checkpoint_directory(
     tennis_root, tmp_path, monkeypatch
 ):
-    # The layout real runs use: a git worktree whose checkpoints directory is a
-    # symlink to the main checkout's.
     real = tmp_path / "main" / "checkpoints"
     real.mkdir(parents=True)
     worktree = tmp_path / "worktree"
@@ -815,7 +747,6 @@ def _warnings_for(caplog, stored: dict, current: dict) -> list[str]:
     return _config_change_warnings(caplog)
 
 
-# What the code did before each of these config keys existed.
 _OLD_BEHAVIOUR = {
     "horizontal_flip": True,
     "background_frame": False,
@@ -836,7 +767,7 @@ _OLD_BEHAVIOUR = {
 def test_resume_reads_a_key_a_checkpoint_predates_as_its_old_behaviour(
     caplog, key, new
 ):
-    stored = {"seed": 42}  # saved before any of these keys
+    stored = {"seed": 42}
     current = {"seed": 42} | _OLD_BEHAVIOUR
     assert _warnings_for(caplog, stored, current) == []
 
@@ -894,7 +825,7 @@ def test_train_split_flips_only_when_the_config_says_so(tennis_root, flip):
 @pytest.mark.parametrize(
     ("color_jitter", "strength", "p"),
     [
-        (None, 0.3, 1.0),  # the default config's values
+        (None, 0.3, 1.0),
         ({"brightness": 0.1, "contrast": 0.1, "saturation": 0.1, "p": 0.5}, 0.1, 0.5),
     ],
 )
@@ -932,7 +863,6 @@ def test_background_frame_adds_channels_to_every_split(tennis_root, background):
 
 
 def test_unknown_data_format_raises(tennis_root, tmp_path):
-    # Output paths under tmp_path: the default ones may hold a real run.
     config = _fast_training_config(tennis_root, tmp_path) | {
         "data": _config_for(tennis_root, format="pickleball")["data"]
     }
@@ -941,8 +871,6 @@ def test_unknown_data_format_raises(tennis_root, tmp_path):
 
 
 def _default_weights(tmp_path) -> Path:
-    """A bare state dict of the default model: evaluation reads its weights
-    before it builds the split."""
     path = tmp_path / "weights.pt"
     torch.save(TrackNet().state_dict(), path)
     return path
@@ -969,12 +897,9 @@ def test_source_resolution_threshold_is_4px_of_the_source(tennis_root):
 
 
 class _BallOffBy3pxModel(nn.Module):
-    """Predicts the ball 3 px (at model resolution) right of source pixel
-    (640, 360) in every frame."""
-
     def __init__(self):
         super().__init__()
-        self.dummy = nn.Parameter(torch.zeros(1))  # something for weights to hold
+        self.dummy = nn.Parameter(torch.zeros(1))
 
     def forward(self, x):
         b, _, h, w = x.shape
@@ -991,8 +916,6 @@ class _BallOffBy3pxModel(nn.Module):
 def test_evaluation_protocols_disagree_between_their_thresholds(
     tennis_root, tmp_path, monkeypatch
 ):
-    # Every test frame shows the ball at (640, 360); the model is 3 px off,
-    # inside 4.0 model pixels but outside 4 source pixels (1.6 model pixels).
     label_path = tennis_root / "game3" / "Clip1" / "Label.csv"
     with open(label_path, "w", newline="") as f:
         writer = csv.writer(f)
@@ -1017,12 +940,11 @@ def test_write_label_overlays(tennis_root, tmp_path):
     assert len(paths) == 3 and all(p.suffix == ".png" and p.exists() for p in paths)
     img = cv2.imread(str(paths[0]))
     assert img is not None
-    assert img.shape[0] == 288 and img.shape[1] > 512  # frame plus the enlarged crop
-    # Fixture frames are uniform, so any variation is the marker.
+    assert img.shape[0] == 288 and img.shape[1] > 512
     assert img.min() != img.max()
 
 
-VISIBLE_STEMS = {"0000", "0001", "0002", "0005"}  # visibility 1 or 2 in the fixture
+VISIBLE_STEMS = {"0000", "0001", "0002", "0005"}
 
 
 def test_label_overlays_cover_every_split(tennis_root, tmp_path):
@@ -1032,25 +954,20 @@ def test_label_overlays_cover_every_split(tennis_root, tmp_path):
 
 def test_label_overlays_show_only_visible_frames(tennis_root, tmp_path):
     paths = write_label_overlays(_config_for(tennis_root), tmp_path, 100, final=True)
-    assert len(paths) == 16  # every visible frame of the four clips, no more
+    assert len(paths) == 16
     assert {p.stem.rsplit("_", 1)[1] for p in paths} == VISIBLE_STEMS
 
 
 def test_label_overlay_marker_at_rescaled_position(tennis_root, tmp_path):
     write_label_overlays(_config_for(tennis_root), tmp_path, 100, final=True)
-    # Frame 0000 is labelled at (640, 360) on a 1280x720 frame and is uniform black.
-    # That maps to (255.7, 143.7) at 512x288, so the frame marker is centred on
-    # the nearest pixel (256, 144).
     img = cv2.imread(str(tmp_path / "test_game3_Clip1_0000.png"))
     assert img is not None
     frame = img[:, :512]
     cx, cy = 256, 144
-    assert frame[cy, cx].max() == 0  # hollow: the ball itself is not covered
+    assert frame[cy, cx].max() == 0
     for x, y in ((cx + 6, cy), (cx - 6, cy), (cx, cy + 6), (cx, cy - 6)):
         assert frame[y, x].max() > 0, (x, y)
-    assert frame[cy, cx + 12].max() == 0  # nothing drawn outside the circle
-    # The enlarged crop keeps the sub-pixel offset: the crop starts at model
-    # pixel 256 - 32, so the label sits at (31.7 * 4 + 1.5) = 128.3 -> 128.
+    assert frame[cy, cx + 12].max() == 0
     enlarged = img[:256, 512:]
     ex = ey = 128
     assert enlarged[ey, ex].max() == 0
@@ -1059,7 +976,6 @@ def test_label_overlay_marker_at_rescaled_position(tennis_root, tmp_path):
 
 
 def _move_test_label(tennis_root, x, y):
-    """Move the ball of game3/Clip1 frame 0001 (visible, uniform grey 20) to (x, y)."""
     label_path = tennis_root / "game3" / "Clip1" / "Label.csv"
     with open(label_path, newline="") as f:
         rows = list(csv.reader(f))
@@ -1075,7 +991,6 @@ def test_label_overlay_crop_stays_centred_at_frame_edge(tennis_root, tmp_path):
     img = cv2.imread(str(tmp_path / "test_game3_Clip1_0001.png"))
     assert img is not None
     enlarged = img[:256, 512:]
-    # The label is at the crop's centre: frame below-right of it, padding above-left.
     assert enlarged[140, 140].tolist() == [20, 20, 20]
     assert enlarged[100, 100].tolist() == [0, 0, 0]
 
@@ -1089,7 +1004,7 @@ def test_label_overlays_log_split_counts(tennis_root, tmp_path, caplog):
 
 
 def test_label_overlay_drawn_for_label_outside_frame(tennis_root, tmp_path, caplog):
-    label_path = _move_test_label(tennis_root, 1400, 355)  # frame is 1280 wide
+    label_path = _move_test_label(tennis_root, 1400, 355)
     with caplog.at_level(logging.INFO, logger="training.run"):
         paths = write_label_overlays(
             _config_for(tennis_root), tmp_path, 100, final=True
@@ -1110,8 +1025,6 @@ def test_label_overlays_count_visible_labels_outside_frame(
     tennis_root, tmp_path, caplog
 ):
     _move_test_label(tennis_root, 1400, 355)
-    # count=3 draws frame 0002 of the test clip, not the moved frame 0001: the
-    # count covers every label row, not only those drawn.
     with caplog.at_level(logging.INFO, logger="training.run"):
         write_label_overlays(_config_for(tennis_root), tmp_path, 3, final=True)
     for split, outside in (("train", 0), ("val", 0), ("test", 1)):
@@ -1120,7 +1033,6 @@ def test_label_overlays_count_visible_labels_outside_frame(
 
 
 def _remove_frame(clip_dir: Path, stem: str) -> None:
-    """Delete frame ``stem`` from both the clip's images and its Label.csv."""
     (clip_dir / f"{stem}.jpg").unlink()
     label_path = clip_dir / "Label.csv"
     with open(label_path, newline="") as f:
@@ -1148,7 +1060,7 @@ def test_check_data_reports_no_frame_gaps_in_consecutive_clips(
 
 def test_check_data_reports_clip_with_frame_gap(tennis_root, tmp_path, caplog):
     clip_dir = tennis_root / "game3" / "Clip1"
-    _remove_frame(clip_dir, "0003")  # frames 0, 1, 2, 4, 5
+    _remove_frame(clip_dir, "0003")
     with caplog.at_level(logging.INFO, logger="training.run"):
         write_label_overlays(_config_for(tennis_root), tmp_path, 3, final=True)
     assert re.search(_gap_line("test", 1), caplog.text), caplog.text
@@ -1165,7 +1077,7 @@ def test_check_data_computes_no_background(tennis_root, tmp_path, monkeypatch):
     monkeypatch.setattr("data.dataset.median_frame", no_median)
     config = _config_for(tennis_root) | {"background_frame": True}
     assert len(write_label_overlays(config, tmp_path, count=3)) == 3
-    assert config["background_frame"] is True  # the caller's dict is untouched
+    assert config["background_frame"] is True
 
 
 def test_training_rejects_empty_val_split(tennis_root, tmp_path):
@@ -1196,8 +1108,6 @@ BADMINTON_CONFIG = CONFIG.with_name("badminton_v2.yaml")
 
 
 def _badminton_config(badminton_root, tmp_path) -> dict:
-    """The shipped badminton config, pointed at the miniature dataset, with
-    ``_fast_settings``: val Amateur/match2, test Test/match1."""
     config = load_config(BADMINTON_CONFIG)
     config["data"] |= {
         "root": str(badminton_root),
@@ -1208,7 +1118,6 @@ def _badminton_config(badminton_root, tmp_path) -> dict:
 
 
 def test_badminton_extract_check_data_train_evaluate(badminton_root, tmp_path, caplog):
-    # extract-frames through the CLI, as a user runs it
     result = subprocess.run(
         [sys.executable, "main.py", "extract-frames", "--root", str(badminton_root)],
         capture_output=True,
@@ -1228,7 +1137,6 @@ def test_badminton_extract_check_data_train_evaluate(badminton_root, tmp_path, c
 
     with caplog.at_level(logging.INFO, logger="training.run"):
         paths = write_label_overlays(config, tmp_path / "overlays", 3, final=True)
-    # The middle visible frame of each split; train's is in its second rally.
     assert [p.name for p in paths] == [
         "train_Professional-match2_1_01_10_0003.png",
         "val_Amateur-match2_1_01_01_0003.png",
@@ -1252,7 +1160,6 @@ def test_badminton_extract_check_data_train_evaluate(badminton_root, tmp_path, c
 
 
 def test_badminton_splits_need_frames_only_when_built(badminton_root, tmp_path):
-    # Every rally extracted but the test split's.
     extract_badminton_frames(badminton_root)
     test_frames = badminton_root / "Test" / "match1" / "frames" / "1_01_01"
     shutil.rmtree(test_frames)

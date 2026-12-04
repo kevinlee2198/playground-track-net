@@ -1,5 +1,3 @@
-"""Durable file writes and the lock that keeps one label run per CSV."""
-
 from __future__ import annotations
 
 import errno

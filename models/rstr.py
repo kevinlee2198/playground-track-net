@@ -3,20 +3,6 @@ import torch.nn as nn
 
 
 class FactorizedAttentionLayer(nn.Module):
-    """Single layer of TimeSformer-style factorized attention.
-
-    Applies temporal self-attention across frames first, then spatial
-    self-attention within each frame. Each sub-block uses pre-norm
-    (LayerNorm before attention) and residual connections.
-
-    Args:
-        embed_dim: Token embedding dimension.
-        num_heads: Number of attention heads.
-        ff_dim: Feed-forward hidden dimension.
-        num_frames: Number of temporal frames (T).
-        num_patches: Number of spatial patches per frame (S).
-    """
-
     def __init__(
         self,
         embed_dim: int,
@@ -29,7 +15,6 @@ class FactorizedAttentionLayer(nn.Module):
         self.num_frames = num_frames
         self.num_patches = num_patches
 
-        # Temporal attention
         self.norm_t = nn.LayerNorm(embed_dim)
         self.attn_t = nn.MultiheadAttention(
             embed_dim,
@@ -37,7 +22,6 @@ class FactorizedAttentionLayer(nn.Module):
             batch_first=True,
         )
 
-        # Spatial attention
         self.norm_s = nn.LayerNorm(embed_dim)
         self.attn_s = nn.MultiheadAttention(
             embed_dim,
@@ -45,7 +29,6 @@ class FactorizedAttentionLayer(nn.Module):
             batch_first=True,
         )
 
-        # Feed-forward
         self.norm_ff = nn.LayerNorm(embed_dim)
         self.ff = nn.Sequential(
             nn.Linear(embed_dim, ff_dim),
@@ -54,59 +37,27 @@ class FactorizedAttentionLayer(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        B, N, D = x.shape  # N = T * S
+        B, N, D = x.shape
         T, S = self.num_frames, self.num_patches
 
-        # --- Temporal self-attention: group by spatial position ---
-        # Reshape: (B, T, S, D) -> (B*S, T, D)
         xt = x.view(B, T, S, D).permute(0, 2, 1, 3).reshape(B * S, T, D)
         xt_norm = self.norm_t(xt)
         xt_attn, _ = self.attn_t(xt_norm, xt_norm, xt_norm)
-        xt = xt + xt_attn  # residual
-        # Reshape back: (B*S, T, D) -> (B, T*S, D)
+        xt = xt + xt_attn
         x = xt.reshape(B, S, T, D).permute(0, 2, 1, 3).reshape(B, N, D)
 
-        # --- Spatial self-attention: group by frame ---
-        # Reshape: (B, T, S, D) -> (B*T, S, D)
         xs = x.view(B, T, S, D).reshape(B * T, S, D)
         xs_norm = self.norm_s(xs)
         xs_attn, _ = self.attn_s(xs_norm, xs_norm, xs_norm)
-        xs = xs + xs_attn  # residual
-        # Reshape back: (B*T, S, D) -> (B, T*S, D)
+        xs = xs + xs_attn
         x = xs.reshape(B, N, D)
 
-        # --- Feed-forward with residual ---
         x = x + self.ff(self.norm_ff(x))
 
         return x
 
 
 class TSATTHead(nn.Module):
-    """Factorized spatio-temporal attention Transformer for residual refinement.
-
-    Takes draft heatmap logits (B, 3, H, W), patchifies into 16x16 tokens,
-    applies factorized temporal-then-spatial self-attention, and produces
-    a residual correction delta of the same shape.
-
-    KNOWN LIMITATION: The V5 paper describes PixelShuffle(4) for output
-    decoding, implying 4x4 patches (72x128 grid = 27K tokens per frame).
-    We use 16x16 patches with direct unpatchification instead because:
-    - 4x4 patches produce 27K tokens -- infeasible for full self-attention
-      on 8GB VRAM (quadratic memory scaling)
-    - Paper likely uses windowed attention (details unavailable)
-    - Direct unpatchify is standard (MAE, ViT) and produces correct dims
-
-    Args:
-        patch_size: Side length of non-overlapping patches.
-        embed_dim: Transformer token embedding dimension.
-        num_heads: Number of attention heads per layer.
-        num_layers: Number of FactorizedAttentionLayer layers.
-        ff_dim: Feed-forward hidden dimension.
-        num_frames: Number of input frames (channels).
-        img_h: Input image height (must be divisible by patch_size).
-        img_w: Input image width (must be divisible by patch_size).
-    """
-
     def __init__(
         self,
         patch_size: int = 16,
@@ -128,16 +79,13 @@ class TSATTHead(nn.Module):
         self.num_patches = self.grid_h * self.grid_w
         self.patch_dim = patch_size * patch_size
 
-        # Patch embedding: flatten patch pixels -> project to embed_dim
         self.patch_proj = nn.Linear(self.patch_dim, embed_dim)
 
-        # Factorized positional encodings
         self.pos_spatial = nn.Parameter(
             torch.randn(1, self.num_patches, embed_dim) * 0.02
         )
         self.pos_temporal = nn.Parameter(torch.randn(1, num_frames, embed_dim) * 0.02)
 
-        # Transformer layers
         self.layers = nn.ModuleList(
             [
                 FactorizedAttentionLayer(
@@ -151,27 +99,16 @@ class TSATTHead(nn.Module):
             ]
         )
 
-        # Output projection: embed_dim -> patch_dim (for unpatchify)
         self.output_proj = nn.Linear(embed_dim, self.patch_dim)
         self._zero_init_output()
 
     def _zero_init_output(self) -> None:
-        """Zero-init output projection so initial residuals are near-zero."""
         nn.init.zeros_(self.output_proj.weight)
         nn.init.zeros_(self.output_proj.bias)
 
     def _patchify(self, frame: torch.Tensor) -> torch.Tensor:
-        """Convert a single-channel frame to patch tokens.
-
-        Args:
-            frame: (B, 1, H, W)
-
-        Returns:
-            patches: (B, num_patches, patch_dim)
-        """
         B = frame.shape[0]
         p = self.patch_size
-        # (B, 1, grid_h, p, grid_w, p) -> (B, grid_h, grid_w, p*p)
         patches = frame.reshape(B, 1, self.grid_h, p, self.grid_w, p)
         patches = patches.permute(0, 2, 4, 3, 5, 1).reshape(
             B, self.num_patches, self.patch_dim
@@ -179,53 +116,31 @@ class TSATTHead(nn.Module):
         return patches
 
     def _unpatchify(self, tokens: torch.Tensor) -> torch.Tensor:
-        """Convert patch tokens back to spatial frame.
-
-        Args:
-            tokens: (B, num_patches, patch_dim)
-
-        Returns:
-            frame: (B, 1, H, W)
-        """
         B = tokens.shape[0]
         p = self.patch_size
-        # (B, num_patches, patch_dim) -> (B, grid_h, grid_w, p, p)
         tokens = tokens.reshape(B, self.grid_h, self.grid_w, p, p)
-        # -> (B, grid_h, p, grid_w, p) -> (B, 1, H, W)
         frame = tokens.permute(0, 1, 3, 2, 4).reshape(B, 1, self.img_h, self.img_w)
         return frame
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Predict residual delta from draft heatmap logits.
-
-        Args:
-            x: (B, T, H, W) draft heatmap logits (T channels treated as frames).
-
-        Returns:
-            delta: (B, T, H, W) residual correction.
-        """
         B = x.shape[0]
         T = self.num_frames
         S = self.num_patches
 
-        # 1. Patchify all frames at once: (B, T, H, W) -> (B*T, 1, H, W) -> (B, T, S, patch_dim)
         all_patches = self._patchify(x.reshape(B * T, 1, self.img_h, self.img_w))
         all_patches = all_patches.reshape(B, T, S, self.patch_dim)
 
-        # 2. Project to embedding dim and add factorized positional encodings
-        tokens = self.patch_proj(all_patches)  # (B, T, S, D)
-        tokens = tokens + self.pos_spatial.unsqueeze(1)  # spatial: (1, 1, S, D)
-        tokens = tokens + self.pos_temporal.unsqueeze(2)  # temporal: (1, T, 1, D)
+        tokens = self.patch_proj(all_patches)
+        tokens = tokens + self.pos_spatial.unsqueeze(1)
+        tokens = tokens + self.pos_temporal.unsqueeze(2)
 
-        # 3. Flatten to sequence and apply Transformer layers
         tokens = tokens.reshape(B, T * S, -1)
         for layer in self.layers:
             tokens = layer(tokens)
 
-        # 4. Output projection and unpatchify all frames at once
-        tokens = self.output_proj(tokens)  # (B, T*S, patch_dim)
+        tokens = self.output_proj(tokens)
         tokens = tokens.reshape(B * T, S, self.patch_dim)
-        delta = self._unpatchify(tokens)  # (B*T, 1, H, W)
+        delta = self._unpatchify(tokens)
         return delta.reshape(B, T, self.img_h, self.img_w)
 
 
@@ -251,7 +166,6 @@ class RSTRHead(nn.Module):
         **tsatt_kwargs,
     ) -> None:
         super().__init__()
-        # Fusion: concat logits + attention -> 3-channel draft_mdd
         self.fusion_conv = nn.Conv2d(
             logit_channels + attention_channels,
             logit_channels,
@@ -294,16 +208,12 @@ class RSTRHead(nn.Module):
                 "attention for logit fusion."
             )
 
-        # 1. Fuse logits + attention -> draft_mdd
-        fused = torch.cat([logits, attention], dim=1)  # (B, 7, H, W)
-        draft_mdd = self.fusion_conv(fused)  # (B, 3, H, W)
+        fused = torch.cat([logits, attention], dim=1)
+        draft_mdd = self.fusion_conv(fused)
 
-        # 2. Stochastic masking (training only)
-        draft_masked = self.dropout(draft_mdd)  # (B, 3, H, W)
+        draft_masked = self.dropout(draft_mdd)
 
-        # 3. Predict residual delta
-        delta = self.tsatt(draft_masked)  # (B, 3, H, W)
+        delta = self.tsatt(draft_masked)
 
-        # 4. Residual addition uses pre-dropout draft_mdd
         refined = draft_mdd + delta
         return refined if return_logits else self.sigmoid(refined)

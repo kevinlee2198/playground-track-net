@@ -44,15 +44,6 @@ def load_model(path: str | Path, device: torch.device) -> tuple[TrackNet, dict |
 def load_model_weights(
     model: nn.Module, path: str | Path, device: torch.device
 ) -> None:
-    """Load weights into ``model`` from a trainer checkpoint or a bare state dict.
-
-    A trainer checkpoint is a dict holding the weights under
-    ``"model_state_dict"``; anything else is treated as a state dict. Keys must
-    match exactly.
-
-    Raises:
-        RuntimeError: If the weights do not fit ``model``'s architecture.
-    """
     state_dict, _config = _read_checkpoint(path, device)
     model.load_state_dict(state_dict)
 
@@ -60,8 +51,6 @@ def load_model_weights(
 def _read_checkpoint(
     path: str | Path, device: torch.device
 ) -> tuple[dict, dict | None]:
-    """The weights at ``path`` and the config stored beside them, or None for a
-    bare state dict."""
     checkpoint = torch.load(path, map_location=device, weights_only=True)
     if "model_state_dict" in checkpoint:
         return checkpoint["model_state_dict"], checkpoint.get("config")

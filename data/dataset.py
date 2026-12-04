@@ -18,7 +18,6 @@ STRIDES = (1, 3)
 
 
 def _frame_id(path: Path) -> int:
-    """The frame id an image file's name gives: ``0004.jpg`` is frame 4."""
     try:
         return int(path.stem)
     except ValueError as e:
@@ -92,7 +91,6 @@ class TrackNetDataset(Dataset):
         last_start = max(self.num_frames - FRAMES_PER_SAMPLE + 1, 1)
         self.window_starts = list(range(0, last_start, stride))
 
-        # uint8 (H, W, 3) RGB: the dataset is pickled to every DataLoader worker.
         self.background: np.ndarray | None = None
         if background:
             self.background = median_frame(
@@ -137,14 +135,12 @@ class TrackNetDataset(Dataset):
         return frames, heatmaps
 
     def _imread(self, fi: int) -> np.ndarray:
-        """Read a frame from disk as a BGR uint8 array at its source size."""
         img = cv2.imread(str(self.frame_paths[fi]))
         if img is None:
             raise RuntimeError(f"Failed to read image: {self.frame_paths[fi]}")
         return img
 
     def _read_rgb(self, fi: int) -> np.ndarray:
-        """Read a frame as an RGB uint8 (H, W, 3) array at model resolution."""
         img = cv2.cvtColor(self._imread(fi), cv2.COLOR_BGR2RGB)
         if img.shape[:2] != (self.height, self.width):
             img = cv2.resize(img, (self.width, self.height))
@@ -152,5 +148,4 @@ class TrackNetDataset(Dataset):
 
 
 def _to_tensor(img: np.ndarray) -> torch.Tensor:
-    """An (H, W, C) uint8 image as a (C, H, W) float32 tensor in [0, 1]."""
     return torch.from_numpy(img).permute(2, 0, 1).float() / 255.0

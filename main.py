@@ -19,11 +19,6 @@ from inference.video_preprocess import (
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
-# Gap filling in `infer`: the longest run of missing frames filled, and the
-# fastest the ball may have to move across it, as a share of the frame width per
-# frame. In the tennis and badminton labels (train and validation), 99.9% of ball
-# movement between two labelled frames with at most 4 unlabelled ones between
-# them is under 8.5% of the width per frame, and under 0.1% is over 10%.
 MAX_FILL_GAP = 4
 MAX_FILL_SPEED = 0.10
 
@@ -35,7 +30,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # Train subcommand
     train_parser = subparsers.add_parser("train", help="Train the model")
     train_parser.add_argument(
         "--config",
@@ -56,7 +50,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Trainer checkpoint (.pt) to resume from",
     )
 
-    # Evaluate subcommand
     eval_parser = subparsers.add_parser(
         "evaluate", help="Evaluate a model on the val or test split"
     )
@@ -84,7 +77,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="The model is final: allow the held-out test split (the owner's call)",
     )
 
-    # Check-data subcommand
     check_parser = subparsers.add_parser(
         "check-data",
         help="Draw labels on sample frames of train and val and log label counts",
@@ -113,7 +105,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="The model is final: cover the held-out test split too (the owner's call)",
     )
 
-    # Extract-frames subcommand
     extract_parser = subparsers.add_parser(
         "extract-frames",
         help="Decode the badminton dataset's rally videos into labelled frame images",
@@ -131,7 +122,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="JPEG quality of the written frames, 0-100 (default: 95)",
     )
 
-    # Infer subcommand
     infer_parser = subparsers.add_parser("infer", help="Run inference on a video")
     infer_parser.add_argument(
         "--video",
@@ -169,7 +159,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="The model is final: allow a held-out test video (the owner's call)",
     )
 
-    # Label subcommand
     label_parser = subparsers.add_parser(
         "label", help="Label the ball by hand, one click per frame, in a local web page"
     )
@@ -197,20 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_inference(args: argparse.Namespace) -> None:
-    """Run the full inference pipeline.
-
-    Frames are read one at a time and dropped once their window has been
-    through the model. No frames are kept, only the detections. The source is
-    decoded once, or three times for a model with a background frame, and once
-    more for ``--output-video``. With a background frame, it stops before
-    writing anything if the background pass ends early or the model pass yields
-    a different number of frames from the first pass.
-    """
-    # 1. Read the source's size and frame rate
     info = read_source_info(args.video)
     print(f"Reading {args.video} ({info.width}x{info.height})")
 
-    # 2. Load the model as it was trained
     import torch
 
     print(f"Loading model from {args.model}...")
@@ -219,10 +197,6 @@ def run_inference(args: argparse.Namespace) -> None:
 
     model, stored = load_model(args.model, device)
 
-    # 3. A model trained with a background frame gets the median of up to 50
-    # evenly spaced frames after the three frames of every window. Choosing
-    # them needs the number of frames that decode, so one pass counts the
-    # frames and a second collects the chosen ones.
     background = None
     num_frames = None
     if stored is not None and stored.get("background_frame", False):
@@ -240,11 +214,9 @@ def run_inference(args: argparse.Namespace) -> None:
                     f"ended after {e.decoded} frames when collecting the background",
                 ) from e
             background = median_frame(chosen)
-            del chosen  # 50 frames (88 MB) the model pass has no use for
+            del chosen
             print(f"Background: median of {len(indices)} of {num_frames} frames")
 
-    # 4. Run the model on each window of three frames, the last padded by
-    # repeating the last frame, keeping one detection per frame of the source
     all_detections: list[tuple[float, float, float] | None] = []
     decoded = 0
     model.eval()
@@ -258,8 +230,8 @@ def run_inference(args: argparse.Namespace) -> None:
                     f"to at least {decoded} frames when run through the model",
                 )
             input_tensor = torch.from_numpy(window).unsqueeze(0).to(device)
-            heatmaps = model(input_tensor)  # (1, 3, H, W)
-            heatmaps = heatmaps.squeeze(0).cpu().numpy()  # (3, H, W)
+            heatmaps = model(input_tensor)
+            heatmaps = heatmaps.squeeze(0).cpu().numpy()
 
             for hm in heatmaps[:real]:
                 result = heatmap_to_coordinates(
@@ -290,15 +262,11 @@ def _track_and_write(
     info: SourceInfo,
     args: argparse.Namespace,
 ) -> None:
-    """Rectify and smooth one detection per frame of ``args.video``, write them
-    to the ``args.output`` CSV and, if asked, draw them on ``args.output_video``."""
-    # 5. Trajectory rectification
     positions = [(d[0], d[1]) if d is not None else None for d in all_detections]
     rectified = trajectory_rectification(
         positions, max_gap=MAX_FILL_GAP, max_speed=MAX_FILL_SPEED * info.width
     )
 
-    # 6. Kalman smoothing
     tracker = KalmanBallTracker()
     consecutive_missing = 0
     max_gap_before_reset = 10
@@ -326,7 +294,6 @@ def _track_and_write(
             }
         )
 
-    # 7. Write CSV output
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", newline="") as f:
@@ -346,7 +313,6 @@ def _track_and_write(
             )
     print(f"Results written to {args.output}")
 
-    # 8. Optional annotated video output
     if args.output_video:
         import cv2
 
@@ -380,7 +346,7 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.command != "infer":  # infer reports progress with print
+    if args.command != "infer":
         logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 
     if args.command == "infer":
@@ -435,7 +401,7 @@ def main():
 
         try:
             run_label_tool(args.video, args.out, args.frames_dir, args.port)
-        except (ValueError, OSError) as err:  # a refusal, or a file it cannot use
+        except (ValueError, OSError) as err:
             raise SystemExit(f"label: {err}") from None
 
 

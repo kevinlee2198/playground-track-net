@@ -1,28 +1,3 @@
-"""What the guard hooks next to this file share: the held-out paths and the hook I/O.
-
-The held-out data is tennis game8-game10 and the badminton Test part
-(``HELD_OUT_GAMES`` and ``HELD_OUT_PART`` in training/run.py are the code's
-copy; this one stays separate because the hooks cannot import the project). A path is
-judged after ``os.path.normpath`` and, when relative, after joining it to the
-working directory, so ``datasets//tennis/game8``, ``tennis/../tennis/game8``
-and a bare ``game8`` inside ``datasets/tennis`` all count. A simple brace
-list or integer range (``game{1,2,7}``, ``game{1..7}``) is expanded first, as
-bash would, and each word it makes is judged. Three things are refused:
-
-- a path into the held-out data (``datasets/tennis/game8``, ...,
-  ``datasets/badminton/Test``), whatever comes before ``datasets/``;
-- a wildcard (``*``, ``?``, ``[``, a ``{`` left unexpanded) or a shell
-  variable or command substitution (``$``, a backtick) in the component
-  directly under ``datasets``, ``datasets/tennis`` or ``datasets/badminton``,
-  which could match or name the held-out data too;
-- a dataset root itself (``datasets``, ``datasets/tennis``,
-  ``datasets/badminton``), since searching or reading below it reaches the
-  held-out data, unless the caller says roots are fine (only programs that
-  walk below a directory may not take one).
-
-Standard library only: the hooks run on the system python3.
-"""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +15,7 @@ WILDCARD_UNDER_ROOT = re.compile(
 DATASET_ROOT = re.compile(r"(?:^|/)datasets(?:/tennis|/badminton)?$")
 BRACES = re.compile(r"\{([^{}]*)\}")
 BRACE_RANGE = re.compile(r"(-?\d+)\.\.(-?\d+)")
-MAX_EXPANSION = 64  # words one brace expression may make
+MAX_EXPANSION = 64
 HELD_OUT_NAMES = "tennis game8-game10, badminton Test"
 READ_INSTEAD = (
     "Read the train and val data by name instead: datasets/tennis/game1 ... "
@@ -72,7 +47,7 @@ def path_problem(
     roots_ok: bool = False,
     wildcards_ok: bool = False,
 ) -> str | None:
-    """The refusal for ``word`` as a path (see the module docstring), or None.
+    """The refusal for ``word`` as a path, or None.
 
     A ``--flag=value`` or ``NAME=value`` word is judged by its value as well.
     """
@@ -108,14 +83,6 @@ def _problem(word: str, path: str, roots_ok: bool, wildcards_ok: bool) -> str | 
 
 
 def expand_braces(word: str) -> list[str] | None:
-    """The words bash's brace expansion makes of ``word``, or None.
-
-    Only a brace holding a comma list (``{a,b}``) or an integer range
-    (``{1..7}``) of plain text is expanded, as many in a row as the word holds.
-    None for anything else (a nested brace, a ``$`` or backtick inside one, an
-    unclosed one, more than ``MAX_EXPANSION`` words): the word is then judged
-    as it stands. A word without a brace is itself.
-    """
     start = word.find("{")
     if start < 0:
         return [word]

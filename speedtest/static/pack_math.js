@@ -1,10 +1,8 @@
-// Pure functions of the speed-test page, loadable by Node for tests.
 const PackMath = (function () {
   "use strict";
 
   // The fixed input in (row, column, channel) order, the order TensorFlow.js
-  // takes. `fixed_input` in speedtest/pack.py computes the same values: keep
-  // the two in step.
+  // takes.
   function fixedInput(height, width, channels) {
     const values = new Float32Array(height * width * channels);
     let i = 0;
@@ -20,7 +18,7 @@ const PackMath = (function () {
 
   // The bytes that base64 `text` stands for, as an ArrayBuffer.
   function decodeBase64(text) {
-    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(text).buffer; // newer browsers
+    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(text).buffer;
     const binary = atob(text);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -28,14 +26,12 @@ const PackMath = (function () {
   }
 
   // One weight file's bytes from its fetch `response`: the body itself, or
-  // for a file named .txt the bytes its base64 text stands for (pack.py's
-  // --base64, for a host that serves no binary files).
+  // for a file named .txt the bytes its base64 text stands for.
   async function readChunk(name, response) {
     if (!name.endsWith(".txt")) return response.arrayBuffer();
     return decodeBase64((await response.text()).trim());
   }
 
-  // The weight files of one variant, joined into one buffer.
   function joinChunks(chunks) {
     const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
     const joined = new Uint8Array(total);
@@ -74,7 +70,6 @@ const PackMath = (function () {
       for (let x = stride >> 1; x < width; x += stride) {
         for (let k = 0; k < heatmaps; k++) {
           const error = Math.abs(output[(y * width + x) * heatmaps + k] - reference[i++]);
-          // A NaN stays: it must not pass as a small error.
           if (error > max || Number.isNaN(error)) max = error;
           sum += error;
         }

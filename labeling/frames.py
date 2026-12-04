@@ -1,6 +1,3 @@
-"""The frames a labelling session shows: a directory of images, or a video's frames
-decoded once to JPEG files."""
-
 from __future__ import annotations
 
 import json
@@ -15,20 +12,15 @@ from data.extract import TEMP_SUFFIX, frame_file_name
 from inference.video_preprocess import _decode, _image_files, _read_image
 
 JPEG_PARAMS = [cv2.IMWRITE_JPEG_QUALITY, 95]
-# Written last into an extraction: the source record of the video it came from
 MANIFEST = "source.json"
-# A frame name's stem as a prefix and a trailing number: "frame_0012" or "0012"
 NUMBERED = re.compile(r"(.*?)([0-9]+)")
 
 
 @dataclass(frozen=True)
 class FrameSet:
-    paths: list[Path]  # frame i is paths[i]
-    width: int  # of every frame, in pixels
+    paths: list[Path]
+    width: int
     height: int
-    # What the frames are, for telling whether a label CSV was made on them: a
-    # video's name, size, modification time and frame count, or a directory's
-    # resolved path and its frame files' names and sizes, in order
     source: dict
 
 
@@ -82,7 +74,7 @@ def record_differences(then: dict, now: dict) -> list[str]:
         a, b = then.get(key), now.get(key)
         if a == b:
             continue
-        if isinstance(a, list) and isinstance(b, list):  # name the first difference
+        if isinstance(a, list) and isinstance(b, list):
             i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
             i = min(len(a), len(b)) if i is None else i
             a = a[i] if i < len(a) else "nothing"
@@ -103,8 +95,6 @@ def _directory_record(directory: Path, paths: list[Path]) -> dict:
 
 
 def _require_numeric_order(directory: Path, paths: list[Path]) -> None:
-    """Refuse frame names that are one prefix and a number whose name order is
-    not their numeric order."""
     numbered = [m for p in paths if (m := NUMBERED.fullmatch(p.stem))]
     if len(numbered) < len(paths) or len({m[1] for m in numbered}) != 1:
         return
@@ -129,10 +119,10 @@ def _video_record(video: Path) -> dict:
 
 
 def _extract(video: Path, frames_dir: Path) -> None:
-    record = _video_record(video)  # also fails early on a missing file
+    record = _video_record(video)
     temp = frames_dir.with_name(frames_dir.name + TEMP_SUFFIX)
     if temp.exists():
-        shutil.rmtree(temp)  # the leftover of an interrupted extraction
+        shutil.rmtree(temp)
     temp.mkdir(parents=True)
     try:
         count = 0
@@ -152,8 +142,6 @@ def _extract(video: Path, frames_dir: Path) -> None:
 
 
 def _finished_extraction(video: Path, frames_dir: Path) -> tuple[list[Path], dict]:
-    """The frame files of a finished extraction of ``video`` in ``frames_dir``,
-    and its manifest: the video's source record."""
     fix = "pass another --frames-dir or remove it"
     try:
         manifest = json.loads((frames_dir / MANIFEST).read_text())

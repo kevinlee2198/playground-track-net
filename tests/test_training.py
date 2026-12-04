@@ -25,14 +25,7 @@ from training.run import load_config
 from training.trainer import Trainer, ensure_compile_supported
 
 
-# ---------------------------------------------------------------------------
-# Test helpers
-# ---------------------------------------------------------------------------
-
-
 class SimpleModel(nn.Module):
-    """Tiny model for testing: conv 9ch -> 3ch."""
-
     def __init__(self):
         super().__init__()
         self.conv = nn.Conv2d(9, 3, 1)
@@ -44,15 +37,11 @@ class SimpleModel(nn.Module):
 
 
 class SimpleLoss(nn.Module):
-    """Simple BCE loss on logits for testing."""
-
     def forward(self, logits, target):
         return nn.functional.binary_cross_entropy_with_logits(logits, target)
 
 
 class PerfectModel(nn.Module):
-    """Returns pre-stored outputs for testing."""
-
     def __init__(self, outputs):
         super().__init__()
         self._outputs = outputs
@@ -66,9 +55,6 @@ class PerfectModel(nn.Module):
 
 
 class RecordingModel(SimpleModel):
-    """Trains like SimpleModel and records every input, split by whether it
-    came in training or evaluation mode."""
-
     def __init__(self):
         super().__init__()
         self.train_inputs: list[torch.Tensor] = []
@@ -81,10 +67,6 @@ class RecordingModel(SimpleModel):
 
 
 class CentreBallModel(SimpleModel):
-    """Trains like SimpleModel, but its probabilities always mark one pixel at
-    the frame centre, where _make_synthetic_dataset puts the ball, so
-    validation f1 is 1.0 regardless of the random seed."""
-
     def forward(self, x, return_logits=False):
         if return_logits:
             return super().forward(x, return_logits=True)
@@ -95,7 +77,6 @@ class CentreBallModel(SimpleModel):
 
 
 def _make_synthetic_heatmap(x, y, h=288, w=512, radius=5):
-    """Create a synthetic heatmap with a ball at (x, y)."""
     heatmap = torch.zeros(h, w)
     for dy in range(-radius, radius + 1):
         for dx in range(-radius, radius + 1):
@@ -107,7 +88,6 @@ def _make_synthetic_heatmap(x, y, h=288, w=512, radius=5):
 
 
 def _make_synthetic_dataset(num_samples=4, h=32, w=64):
-    """Create a tiny synthetic dataset for training tests."""
     frames = torch.randn(num_samples, 9, h, w)
     heatmaps = torch.zeros(num_samples, 3, h, w)
     for i in range(num_samples):
@@ -123,7 +103,6 @@ def _make_synthetic_dataset(num_samples=4, h=32, w=64):
 def _make_test_config(
     tmpdir: str, epochs: int = 1, experiment_name: str = "test"
 ) -> dict:
-    """Create a test training config (CPU, no AMP, no compile)."""
     return {
         "optimizer": "AdamW",
         "learning_rate": 1e-3,
@@ -147,11 +126,6 @@ def _make_test_config(
     }
 
 
-# ---------------------------------------------------------------------------
-# Config loading
-# ---------------------------------------------------------------------------
-
-
 def test_config_loads_from_yaml():
     config_path = os.path.join(
         os.path.dirname(__file__), "..", "configs", "default.yaml"
@@ -169,8 +143,6 @@ def test_config_loads_from_yaml():
     assert config["train_stride"] == 1
     assert config["log_every"] == 100
     assert config["horizontal_flip"] is False
-    # Not the baseline's name: resuming the baseline must go through its own
-    # config (tennis_v2_baseline.yaml), which has the flip on.
     assert config["experiment_name"] == "tennis_v2"
     assert config["data"] == {
         "format": "tennis",
@@ -204,7 +176,6 @@ def test_load_config_merges_over_its_base(tmp_path):
 def test_load_config_follows_a_chain_of_bases(tmp_path):
     (tmp_path / "a.yaml").write_text("x: a\ny: a\nz: a\n")
     (tmp_path / "sub").mkdir()
-    # A base path is relative to the file that names it.
     (tmp_path / "sub" / "b.yaml").write_text("base: ../a.yaml\ny: b\nz: b\n")
     (tmp_path / "c.yaml").write_text("base: sub/b.yaml\nz: c\n")
     assert load_config(tmp_path / "c.yaml") == {"x": "a", "y": "b", "z": "c"}
@@ -221,7 +192,6 @@ def test_load_config_rejects_a_base_cycle(tmp_path):
     ("experiment", "base", "override"),
     [
         ("tennis_v2_baseline", "default", {"horizontal_flip": True}),
-        # The same as the default apart from its name; it sets the flip itself.
         ("tennis_v2_noflip", "default", {"horizontal_flip": False}),
         ("tennis_v2_bg", "tennis_v2_noflip", {"background_frame": True}),
         ("tennis_v2_mixup", "tennis_v2_noflip", {"mixup_alpha": 0.5}),
@@ -249,8 +219,6 @@ def test_experiment_config_is_its_base_with_its_overrides(experiment, base, over
 
 @pytest.mark.parametrize("experiment", ["tennis_v2_noflip", "badminton_v2"])
 def test_no_flip_experiment_sets_the_flip_itself(experiment):
-    # The default has the flip off too, so the merged config cannot show
-    # whether the file still sets it. These runs must not follow the default.
     configs = pathlib.Path(__file__).parent.parent / "configs"
     raw = yaml.safe_load((configs / f"{experiment}.yaml").read_text())
     assert raw["horizontal_flip"] is False
@@ -278,11 +246,6 @@ def test_badminton_config_is_the_default_shortened_without_flip_on_badminton_dat
     }
 
 
-# ---------------------------------------------------------------------------
-# Detection metrics
-# ---------------------------------------------------------------------------
-
-
 def test_heatmap_to_position_with_ball():
     heatmap = torch.zeros(288, 512)
     for dy in range(-5, 6):
@@ -303,8 +266,8 @@ def test_heatmap_to_position_no_ball():
 
 def test_heatmap_to_position_uses_largest_blob():
     hm = torch.zeros(288, 512)
-    hm[100:110, 200:210] = 1.0  # 100 px
-    hm[20:22, 30:32] = 1.0  # 4 px of noise
+    hm[100:110, 200:210] = 1.0
+    hm[20:22, 30:32] = 1.0
     x, y, detected = heatmap_to_position(hm)
     assert detected and x == pytest.approx(204.5) and y == pytest.approx(104.5)
 
@@ -337,15 +300,9 @@ def test_aggregate_metrics_zero_division():
     assert set(empty) == keys
     assert all(value == 0.0 for value in empty.values())
 
-    # Only true negatives: every ball-based ratio has a zero denominator.
     no_ball = aggregate_metrics({"tp": 0, "tn": 5, "fp1": 0, "fp2": 0, "fn": 0})
     assert all(no_ball[key] == 0.0 for key in keys - {"accuracy"})
     assert no_ball["accuracy"] == 1.0
-
-
-# ---------------------------------------------------------------------------
-# evaluate_epoch integration
-# ---------------------------------------------------------------------------
 
 
 def test_evaluate_epoch_all_tp():
@@ -397,12 +354,12 @@ def test_evaluate_epoch_counts_each_outcome():
         [
             torch.stack(
                 [
-                    _make_synthetic_heatmap(101, 150),  # 1 px off -> tp
-                    _make_synthetic_heatmap(250, 100),  # 50 px off -> fp1
-                    _make_synthetic_heatmap(50, 50),  # no ball in gt -> fp2
+                    _make_synthetic_heatmap(101, 150),
+                    _make_synthetic_heatmap(250, 100),
+                    _make_synthetic_heatmap(50, 50),
                 ]
             ),
-            torch.stack([empty, empty, empty]),  # fn, tn, tn
+            torch.stack([empty, empty, empty]),
         ]
     )
     dataset = TensorDataset(torch.randn(2, 9, 288, 512), gt_heatmaps)
@@ -424,11 +381,6 @@ def test_evaluate_epoch_counts_each_outcome():
     assert metrics["accuracy"] == pytest.approx(3 / 6)
 
 
-# ---------------------------------------------------------------------------
-# Trainer
-# ---------------------------------------------------------------------------
-
-
 def test_trainer_runs_one_epoch():
     with tempfile.TemporaryDirectory() as tmpdir:
         config = _make_test_config(tmpdir, epochs=1, experiment_name="test_run")
@@ -447,7 +399,7 @@ def test_training_loss_finite_under_bf16_autocast():
     with tempfile.TemporaryDirectory() as tmpdir:
         model = SimpleModel()
         assert model.conv.bias is not None
-        nn.init.constant_(model.conv.bias, 20.0)  # confident everywhere
+        nn.init.constant_(model.conv.bias, 20.0)
         config = _make_test_config(tmpdir) | {"amp_dtype": "bfloat16"}
         ds = _make_synthetic_dataset()
         trainer = Trainer(model, WBCEFocalLoss(), ds, ds, config)
@@ -468,8 +420,6 @@ def test_non_finite_loss_stops_training():
 
 def test_non_finite_loss_in_train_raises_and_writes_no_checkpoint():
     class NanFromStep3(nn.Module):
-        """Finite for epoch 1 (steps 1-2), NaN from step 3 on."""
-
         def __init__(self):
             super().__init__()
             self.calls = 0
@@ -487,7 +437,7 @@ def test_non_finite_loss_in_train_raises_and_writes_no_checkpoint():
             trainer.train()
         files = os.listdir(trainer.checkpoint_dir)
         assert "latest.pt" in files and set(files) <= {"latest.pt", "best.pt"}
-        for name in files:  # all written by epoch 1, none from the NaN state
+        for name in files:
             ckpt = torch.load(
                 os.path.join(trainer.checkpoint_dir, name), weights_only=True
             )
@@ -503,7 +453,7 @@ def test_resume_across_lr_milestone_restores_lr_and_schedule():
         first = Trainer(SimpleModel(), SimpleLoss(), ds, ds, config)
         first.train()
         lr = first.optimizer.param_groups[0]["lr"]
-        assert lr == pytest.approx(1e-4)  # 1e-3 decayed once, at the milestone
+        assert lr == pytest.approx(1e-4)
 
         second = Trainer(SimpleModel(), SimpleLoss(), ds, ds, config)
         assert second.optimizer.param_groups[0]["lr"] == pytest.approx(1e-3)
@@ -563,14 +513,13 @@ def test_checkpoint_save_load_roundtrip():
             config=config,
         )
         ckpt_path = os.path.join(tmpdir, "checkpoints", "test_ckpt", "latest.pt")
-        assert trainer2.load_checkpoint(ckpt_path) == config  # the stored config
+        assert trainer2.load_checkpoint(ckpt_path) == config
         assert trainer2.current_epoch == original_epoch
         assert trainer2.best_f1 == original_best_f1
         for key in original_state:
             assert torch.equal(trainer2.model.state_dict()[key], original_state[key])
 
 
-# torch.compile imports torch._dynamo, which warns about torch.jit on Python 3.14.
 @pytest.mark.filterwarnings("ignore:`torch.jit.script_method`:DeprecationWarning")
 def test_checkpoint_from_compiled_model_loads_into_plain_model():
     # torch.compile wraps lazily, so this needs no compiler.
@@ -586,11 +535,10 @@ def test_checkpoint_from_compiled_model_loads_into_plain_model():
         path = trainer._save_checkpoint("c.pt")
         ckpt = torch.load(path, weights_only=True)
         assert set(ckpt["model_state_dict"]) == set(SimpleModel().state_dict())
-        load_model_weights(SimpleModel(), path, torch.device("cpu"))  # must not raise
-        trainer.load_checkpoint(path)  # and resumes into the compiled wrapper
+        load_model_weights(SimpleModel(), path, torch.device("cpu"))
+        trainer.load_checkpoint(path)
 
 
-# Model.compile() imports torch._dynamo, which warns about torch.jit on Python 3.14.
 @pytest.mark.filterwarnings("ignore:`torch.jit.script_method`:DeprecationWarning")
 def test_checkpoint_from_model_compiled_in_place_has_plain_keys():
     # Module.compile() is lazy; no forward pass, so this needs no compiler.
@@ -605,14 +553,12 @@ def test_checkpoint_from_model_compiled_in_place_has_plain_keys():
 
 
 def test_max_steps_stops_early():
-    # 4 samples at batch 2 = 2 steps per epoch; max_steps=3 stops mid-epoch 2.
     with tempfile.TemporaryDirectory() as tmpdir:
         config = _make_test_config(tmpdir, epochs=5) | {"max_steps": 3}
         ds = _make_synthetic_dataset(num_samples=4)
         trainer = Trainer(SimpleModel(), SimpleLoss(), ds, ds, config)
         trainer.train()
         assert trainer.global_step == 3
-        # The epoch in progress still validated and checkpointed once.
         assert trainer.current_epoch == 2
         latest = torch.load(
             os.path.join(tmpdir, "checkpoints", "test", "latest.pt"),
@@ -622,8 +568,6 @@ def test_max_steps_stops_early():
         assert latest["global_step"] == 3
 
 
-# 4 samples at batch 2 = 2 steps per epoch: max_steps=3 stops in the middle of
-# epoch 2, max_steps=4 at its last step.
 @pytest.mark.parametrize(("max_steps", "complete"), [(3, False), (4, True)])
 def test_checkpoint_records_whether_its_epoch_ran_to_the_end(max_steps, complete):
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -654,7 +598,6 @@ def test_resume_from_cut_short_epoch_warns(caplog):
         message = warnings[0]
         assert "epoch 2" in message and "step 3" in message, message
         assert "max_steps" in message and "epoch 3" in message, message
-        # Resume itself is unchanged: it continues from the next epoch.
         assert (second.current_epoch, second.global_step) == (2, 3)
 
 
@@ -674,11 +617,11 @@ def test_resume_continues_from_next_epoch(caplog):
             second.load_checkpoint(
                 os.path.join(tmpdir, "checkpoints", "test", "latest.pt")
             )
-        assert not caplog.records  # the epoch ran to the end: nothing to warn about
+        assert not caplog.records
         assert second.global_step == 2
         second.train()
         assert second.current_epoch == 2
-        assert second.global_step == 4  # 2 restored + 2 new
+        assert second.global_step == 4
 
 
 @pytest.mark.parametrize(
@@ -716,7 +659,6 @@ def test_config_with_non_plain_value_is_rejected(extra, key_path, type_name):
         with pytest.raises(ValueError, match=re.escape(key_path)) as err:
             Trainer(SimpleModel(), SimpleLoss(), ds, ds, config)
         assert type_name in str(err.value)
-        # Rejected before any other work: no log or checkpoint directory.
         assert os.listdir(tmpdir) == []
 
 
@@ -797,8 +739,6 @@ def test_mixup_off_calls_nothing_and_leaves_the_batches_and_seed_stream_alone(
         )
         monkeypatch.undo()
 
-        # What a Trainer fed the model before mixup existed: its loaders'
-        # batches under the same seed, training then validation each epoch.
         reference = Trainer(
             SimpleModel(),
             SimpleLoss(),
@@ -813,7 +753,6 @@ def test_mixup_off_calls_nothing_and_leaves_the_batches_and_seed_stream_alone(
 
         assert len(model.train_inputs) == len(expected) == 4
         assert all(torch.equal(a, b) for a, b in zip(model.train_inputs, expected))
-        # No random number was drawn beyond the loaders' own.
         assert torch.equal(torch.get_rng_state(), rng_after)
         if cuda_rng_after is not None:
             assert torch.equal(torch.cuda.get_rng_state(), cuda_rng_after)
@@ -826,11 +765,10 @@ def test_bad_mixup_alpha_is_rejected_before_any_file_is_written(alpha):
         ds = _make_synthetic_dataset()
         with pytest.raises(ValueError, match="mixup_alpha"):
             Trainer(SimpleModel(), SimpleLoss(), ds, ds, config)
-        assert os.listdir(tmpdir) == []  # holds checkpoint_dir and log_dir
+        assert os.listdir(tmpdir) == []
 
 
 def test_every_default_config_key_is_read_by_the_code():
-    """A key nothing reads looks like a setting but changes nothing."""
     repo = pathlib.Path(__file__).parent.parent
     config = yaml.safe_load((repo / "configs" / "default.yaml").read_text())
     keys = set(config)
@@ -867,7 +805,6 @@ def test_checkpoint_holds_config_and_step():
         path = os.path.join(tmpdir, "checkpoints", "test", "latest.pt")
         ckpt = torch.load(path, weights_only=True)
         assert ckpt["global_step"] == 2 and ckpt["config"]["batch_size"] == 2
-        # The whole nested config round-trips under weights_only=True.
         assert ckpt["config"] == config
 
 
@@ -886,7 +823,7 @@ def test_checkpoint_write_leaves_no_temp_file(monkeypatch):
         )
         monkeypatch.setattr("training.trainer.torch.save", recording_save)
         path = trainer._save_checkpoint("latest.pt")
-        assert saved_to == [path + ".tmp"]  # written aside, then renamed
+        assert saved_to == [path + ".tmp"]
         assert os.listdir(trainer.checkpoint_dir) == ["latest.pt"]
 
 
@@ -909,7 +846,7 @@ def test_step_loss_logged_every_log_every_steps(caplog):
         step_logs = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("Step ")
         ]
-        assert len(step_logs) == 4  # 2 epochs x 2 steps, one line per step
+        assert len(step_logs) == 4
         step_line = re.compile(
             r"Step (\d+) -- loss: \d\.\d{3}e[+-]\d\d, (\d+\.\d) steps/s"
             r"(, peak memory: \d+ MiB)?"
@@ -940,8 +877,6 @@ def test_epoch_log_reports_train_and_validation_time(caplog):
 
 
 class TinyConstantLoss(nn.Module):
-    """A loss of 1.23e-5 at every step, about where real training is by epoch 5."""
-
     def forward(self, logits, target):
         return logits.sum() * 0 + 1.23e-5
 
@@ -983,7 +918,7 @@ def test_ensure_compile_supported_names_the_fix_and_chains_cause(monkeypatch):
 
 def test_ensure_compile_supported_passes_when_compile_works(monkeypatch):
     monkeypatch.setattr("training.trainer.torch.compile", lambda fn: fn)
-    ensure_compile_supported(torch.device("cpu"))  # no error
+    ensure_compile_supported(torch.device("cpu"))
 
 
 def test_load_model_weights_accepts_checkpoint_and_bare_state_dict(tmp_path):
@@ -1002,11 +937,6 @@ def test_load_model_weights_wrong_architecture_raises(tmp_path):
     torch.save({"model_state_dict": SimpleModel().state_dict()}, path)
     with pytest.raises(RuntimeError, match="loading state_dict"):
         load_model_weights(nn.Conv2d(9, 3, 3), path, torch.device("cpu"))
-
-
-# ---------------------------------------------------------------------------
-# Package exports + TensorBoard
-# ---------------------------------------------------------------------------
 
 
 def test_training_package_imports():

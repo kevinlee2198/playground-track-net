@@ -33,14 +33,11 @@ def heatmap_to_coordinates(
     if num_features == 0:
         return None
 
-    # Find largest connected component
     component_sizes = ndimage.sum(binary, labeled, range(1, num_features + 1))
     largest_label = np.argmax(component_sizes) + 1
 
-    # Compute centroid of largest component
     cy, cx = ndimage.center_of_mass(binary, labeled, largest_label)
 
-    # Confidence: mean heatmap value within the component
     component_mask = labeled == largest_label
     confidence = float(np.mean(heatmap[component_mask]))
 

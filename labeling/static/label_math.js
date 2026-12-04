@@ -1,4 +1,3 @@
-// Pure functions of the labelling page, loadable by Node for tests.
 // Source pixels have their centres at integers: the centre of the top-left
 // pixel is (0, 0), and its left edge is at -0.5.
 const LabelMath = (function () {
