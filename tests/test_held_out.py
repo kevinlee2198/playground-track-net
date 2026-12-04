@@ -1,8 +1,10 @@
+import importlib.util
 import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 import yaml
@@ -11,6 +13,8 @@ import main
 from data import Clip
 from tests.test_pipeline import _config_for, _default_weights, _fast_training_config
 from training.run import (
+    HELD_OUT_GAMES,
+    HELD_OUT_PART,
     HeldOutSplitError,
     require_held_out_in_test,
     run_evaluation,
@@ -19,6 +23,42 @@ from training.run import (
 )
 
 REPO = Path(__file__).parents[1]
+
+
+def _load_standalone(path: Path, name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_hook_held_out_regex_matches_exactly_the_held_out_data():
+    hook = _load_standalone(REPO / ".claude/hooks/held_out.py", "hook_held_out")
+    tennis_games = {f"game{n}" for n in range(1, 21)} | set(HELD_OUT_GAMES)
+    badminton_parts = {"Professional", "Amateur", "test", "Tests", HELD_OUT_PART}
+    for sport, names, held_out in [
+        ("tennis", tennis_games, set(HELD_OUT_GAMES)),
+        ("tennis", badminton_parts, set()),
+        ("badminton", badminton_parts, {HELD_OUT_PART}),
+        ("badminton", tennis_games, set()),
+    ]:
+        for name in names:
+            path = f"datasets/{sport}/{name}"
+            assert bool(hook.HELD_OUT.search(path)) == (name in held_out), path
+
+
+def test_hook_held_out_names_text_lists_the_held_out_data():
+    hook = _load_standalone(REPO / ".claude/hooks/held_out.py", "hook_held_out")
+    first, last = HELD_OUT_GAMES[0], HELD_OUT_GAMES[-1]
+    assert hook.HELD_OUT_NAMES == f"tennis {first}-{last}, badminton {HELD_OUT_PART}"
+
+
+def test_label_vs_ball_held_out_names_are_the_held_out_data():
+    script = _load_standalone(
+        REPO / "scripts/analysis/label_vs_ball.py", "label_vs_ball_script"
+    )
+    assert script.HELD_OUT_NAMES == {*HELD_OUT_GAMES, HELD_OUT_PART}
 
 
 def _run_main(monkeypatch, *args: str) -> None:
