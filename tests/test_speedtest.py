@@ -211,8 +211,13 @@ class TestWritePack:
             assert {**encoded, "files": binary["files"]} == binary
 
     def test_default_variants_are_v2_and_two_narrower(self):
-        assert list(pack.VARIANTS.items()) == [("w16", 16), ("w32", 32), ("v2", 64)]
+        assert list(pack.BASE_CHANNELS_BY_VARIANT.items()) == [
+            ("w16", 16),
+            ("w32", 32),
+            ("v2", 64),
+        ]
         assert (pack.HEIGHT, pack.WIDTH, pack.IN_CHANNELS) == (288, 512, 9)
+        assert pack.CHUNK_BYTES == 12 * 1024 * 1024
         assert pack.CHUNK_BYTES * 4 / 3 <= 32 * 1024 * 1024
 
     @pytest.mark.parametrize(

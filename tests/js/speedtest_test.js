@@ -287,6 +287,11 @@ function numericTf() {
   };
 }
 
+function firstSampleIndex(width, stride, heatmap) {
+  const firstSampled = stride >> 1;
+  return (firstSampled * width + firstSampled) * 3 + heatmap;
+}
+
 const passes = {};
 function pass(variant) {
   if (!passes[variant.name]) {
@@ -367,13 +372,14 @@ const tests = {
     const output = Float32Array.from(fixture.output);
     const exact = PackMath.referenceError(output, height, width, 3, stride, reference);
     assert.ok(exact.max < 1e-6, `max ${exact.max}`);
-    const at = ((stride >> 1) * width + (stride >> 1)) * 3 + 1;
+    const at = firstSampleIndex(width, stride, 1);
     output[at] += 0.25;
     const off = PackMath.referenceError(output, height, width, 3, stride, reference);
     assert.ok(Math.abs(off.max - 0.25) < 1e-6, `max ${off.max}`);
     assert.ok(Math.abs(off.mean - 0.25 / reference.length) < 1e-6, `mean ${off.mean}`);
     output[at] -= 0.25;
-    output[at + 3] += 0.25;
+    const sameHeatmapOnePixelRight = at + 3;
+    output[sameHeatmapOnePixelRight] += 0.25;
     assert.ok(PackMath.referenceError(output, height, width, 3, stride, reference).max < 1e-6);
   },
 
@@ -381,7 +387,7 @@ const tests = {
     const { height, width } = manifest.input;
     const stride = manifest.reference_stride;
     const output = Float32Array.from(fixture.output);
-    output[((stride >> 1) * width + (stride >> 1)) * 3] = NaN;
+    output[firstSampleIndex(width, stride, 0)] = NaN;
     const error = PackMath.referenceError(output, height, width, 3, stride, manifest.variants[0].reference);
     assert.ok(Number.isNaN(error.max), `max ${error.max}`);
     assert.ok(Number.isNaN(error.mean), `mean ${error.mean}`);
@@ -441,7 +447,16 @@ const tests = {
     assert.equal(left.length, 0, `tensors left besides the weights: ${left.join(", ")}`);
     assert.equal(live.length, weights.length, "weights disposed by the pass");
     const c = variant.base_channels;
-    const bound = (3.3125 + 6) * c * height * width + 8 * c;
+    const featureMap = (channels, level) => (channels * height * width) / 4 ** level;
+    const skipAndPool = (level) => featureMap(c * 2 ** level, level) + featureMap(c * 2 ** level, level + 1);
+    const downOutputs = skipAndPool(0) + skipAndPool(1) + skipAndPool(2);
+    const bottleneckOutputs = 3 * featureMap(8 * c, 3);
+    const up1AndUp2Outputs = featureMap(4 * c, 2) + featureMap(2 * c, 1);
+    const heldByForwardBeforeUp3 = downOutputs + bottleneckOutputs + up1AndUp2Outputs;
+    const up3JoinedInput = featureMap(2 * c, 0) + featureMap(c, 0);
+    const up3ConvNormAndRelu = 3 * featureMap(c, 0);
+    const groupNormStatistics = 8 * c;
+    const bound = heldByForwardBeforeUp3 + up3JoinedInput + up3ConvNormAndRelu + groupNormStatistics;
     assert.ok(peak <= bound, `${peak} float values live at once, more than ${bound}`);
   },
 

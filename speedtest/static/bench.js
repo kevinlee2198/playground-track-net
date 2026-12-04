@@ -17,14 +17,14 @@ const HIDDEN_MESSAGE = "the page was hidden or the screen locked: keep it open a
 const SKIP_WIDER_MS = 1000;
 const MAX_HIDDEN_PASSES = 5;
 const SUSTAIN = { seconds: 180, bucketSeconds: 15 };
-const MATCHES = 2e-3;
-const CLOSE = 5e-2;
+const MAX_FLOAT32_ERROR = 2e-3;
+const MAX_HALF_PRECISION_ERROR = 5e-2;
 
 const el = (id) => document.getElementById(id);
 const state = {
   session: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-  run: 0,
-  sustains: 0,
+  runsStarted: 0,
+  sustainedRunsStarted: 0,
   manifest: null,
   weights: {},
   rows: [],
@@ -72,17 +72,46 @@ function variantOf(row) {
   return state.manifest.variants.find((variant) => variant.name === row.variant);
 }
 
+class TimeoutError extends Error {
+  constructor(what, ms) {
+    super(`${what}: nothing after ${ms / 1000} s`);
+    this.name = "TimeoutError";
+  }
+}
+
+class InterruptedError extends Error {
+  constructor(text, interruption) {
+    super(text);
+    this.name = "InterruptedError";
+    this.interruption = interruption;
+  }
+}
+
 function withTimeout(promise, ms, what) {
   let timer;
   const late = new Promise((_, reject) => {
-    const error = new Error(`${what}: nothing after ${ms / 1000} s`);
-    timer = setTimeout(() => reject(Object.assign(error, { timedOut: true })), ms);
+    const error = new TimeoutError(what, ms);
+    timer = setTimeout(() => reject(error), ms);
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 function pause(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withoutThrowing(probe) {
+  try {
+    probe();
+  } catch {}
+}
+
+async function withoutRejecting(probe) {
+  try {
+    return await probe();
+  } catch {
+    return null;
+  }
 }
 
 let store = null;
@@ -97,32 +126,45 @@ function getStore() {
   return store;
 }
 
-let saving = Promise.resolve();
+let lastWrite = Promise.resolve();
+function queueWrite(task) {
+  lastWrite = lastWrite.then(task, task);
+  return lastWrite;
+}
+
+function toStorable(record) {
+  return JSON.parse(JSON.stringify(record));
+}
+
+async function writeToStore(collection, id, record) {
+  const db = await getStore();
+  if (!db) throw new Error("this page has no store");
+  const write = () => withTimeout(db.collection(collection).doc(id).set(record), SAVE_TIMEOUT_MS, "saving");
+  try {
+    await write();
+  } catch (error) {
+    const writeMayStillLand = error instanceof TimeoutError;
+    if (writeMayStillLand) throw error;
+    await pause(SAVE_RETRY_MS);
+    await write();
+  }
+}
+
 function save(collection, id, data) {
-  const record = JSON.parse(
-    JSON.stringify({ session: state.session, at: new Date().toISOString(), ...data }),
-  );
+  const record = toStorable({ session: state.session, at: new Date().toISOString(), ...data });
   window.dispatchEvent(new CustomEvent("speedtest:record", { detail: { collection, id, record } }));
-  saving = saving
-    .then(async () => {
-      const db = await getStore();
-      if (!db) throw new Error("this page has no store");
-      const write = () =>
-        withTimeout(db.collection(collection).doc(id).set(record), SAVE_TIMEOUT_MS, "saving");
-      try {
-        await write();
-      } catch (error) {
-        if (error?.timedOut) throw error;
-        await pause(SAVE_RETRY_MS);
-        await write();
-      }
-      state.saved += 1;
-    })
-    .catch(() => {
-      state.saveFailed = true;
-    })
-    .then(drawSaved);
-  return saving;
+  return queueWrite(() =>
+    writeToStore(collection, id, record)
+      .then(
+        () => {
+          state.saved += 1;
+        },
+        () => {
+          state.saveFailed = true;
+        },
+      )
+      .then(drawSaved),
+  );
 }
 
 function drawSaved() {
@@ -184,7 +226,7 @@ function drawDevice() {
 
 function backendFacts(backend) {
   const facts = { gpu: null };
-  try {
+  withoutThrowing(() => {
     const active = tf.backend();
     if (backend.name === "webgpu") {
       const info = active.adapterInfo || {};
@@ -195,7 +237,7 @@ function backendFacts(backend) {
       facts.gpu = gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
       facts.float32 = tf.env().getBool("WEBGL_RENDER_FLOAT32_ENABLED");
     }
-  } catch {}
+  });
   return facts;
 }
 
@@ -232,10 +274,14 @@ async function loadTensors(variant) {
   return PackMath.splitTensors(state.weights[variant.name], variant.tensors);
 }
 
+function isBackendRunning() {
+  return Boolean(tf.engine().backendInstance);
+}
+
 async function selectBackend(backend) {
   // TensorFlow.js names a backend as the one in use before it has started
   // it, so the name alone does not say that one is running.
-  if (tf.getBackend() === backend.name && tf.engine().backendInstance) return;
+  if (tf.getBackend() === backend.name && isBackendRunning()) return;
   try {
     let started;
     try {
@@ -259,7 +305,7 @@ async function selectBackend(backend) {
 // WebGPU reports running out of memory, invalid commands and a lost device
 // on the device, not from the call that caused them.
 function watchDevice() {
-  try {
+  withoutThrowing(() => {
     const device = tf.backend().device;
     if (!device) return;
     device.addEventListener("uncapturederror", (event) => {
@@ -270,7 +316,7 @@ function watchDevice() {
         if (info.reason !== "destroyed") noteGpuError(`device lost: ${info.message}`);
       });
     }
-  } catch {}
+  });
 }
 
 // TensorFlow.js keeps the buffers of freed tensors for reuse and never gives
@@ -352,7 +398,7 @@ async function timeNetwork(backend, variant) {
   try {
     await loadTensors(variant);
   } catch (error) {
-    throw Object.assign(new Error(message(error)), { interruption: "download" });
+    throw new InterruptedError(message(error), "download");
   }
   for (let retried = false; ; retried = true) {
     await whenVisible();
@@ -362,7 +408,7 @@ async function timeNetwork(backend, variant) {
       return await withModel(backend, variant, (model, input) => measure(backend, variant, model, input));
     } catch (error) {
       if (state.hides === hides) throw error;
-      if (retried) throw Object.assign(new Error(HIDDEN_MESSAGE), { interruption: "hidden" });
+      if (retried) throw new InterruptedError(HIDDEN_MESSAGE, "hidden");
       setStatus("Paused: bring this page back to the front to go on.");
       await whenVisible();
       setStatus(`${backend.label}: timing ${variantLabel(variant)} again`);
@@ -371,7 +417,7 @@ async function timeNetwork(backend, variant) {
 }
 
 function rightOutput(row) {
-  return row.maxError <= CLOSE && !row.gpuErrorCount;
+  return !Number.isNaN(row.maxError) && row.maxError <= MAX_HALF_PRECISION_ERROR && !row.gpuErrorCount;
 }
 
 function usable(row) {
@@ -380,12 +426,12 @@ function usable(row) {
 
 async function runAll() {
   if (!state.manifest) state.manifest = await download("manifest.json", (response) => response.json());
-  state.run += 1;
+  state.runsStarted += 1;
   state.rows = [];
   el("rows").replaceChildren();
   el("sustain").hidden = true;
   drawDevice();
-  save("sessions", `${state.session}-${state.run}`, { run: state.run, ...describeDevice() });
+  save("sessions", `${state.session}-${state.runsStarted}`, { run: state.runsStarted, ...describeDevice() });
   for (const backend of BACKENDS) {
     try {
       await selectBackend(backend);
@@ -393,7 +439,7 @@ async function runAll() {
       await addRow({ backend: backend.name, error: message(error) });
       continue;
     }
-    let stop = null;
+    let skipReason = null;
     for (const variant of state.manifest.variants) {
       const row = {
         backend: backend.name,
@@ -401,13 +447,13 @@ async function runAll() {
         baseChannels: variant.base_channels,
         gmacs: variant.macs / 1e9,
       };
-      if (stop) {
-        await addRow({ ...row, skipped: stop });
+      if (skipReason) {
+        await addRow({ ...row, skipped: skipReason });
         continue;
       }
       setStatus(`${backend.label}: timing ${variantLabel(variant)}`);
-      await save("attempts", `${state.session}-${state.run}-${backend.name}-${variant.name}`, {
-        run: state.run,
+      await save("attempts", `${state.session}-${state.runsStarted}-${backend.name}-${variant.name}`, {
+        run: state.runsStarted,
         backend: backend.name,
         variant: variant.name,
       });
@@ -415,26 +461,26 @@ async function runAll() {
         Object.assign(row, await timeNetwork(backend, variant));
       } catch (error) {
         row.error = message(error);
-        if (error?.interruption) row.interruption = error.interruption;
+        if (error instanceof InterruptedError) row.interruption = error.interruption;
       }
       if (state.gpuErrorCount) {
         Object.assign(row, { gpuErrors: state.gpuErrors, gpuErrorCount: state.gpuErrorCount });
       }
       const name = variantName(variant);
       if (row.error) {
-        if (!row.interruption) stop = `not run: ${name} failed`;
+        if (!row.interruption) skipReason = `not run: ${name} failed`;
       } else if (row.gpuErrorCount) {
-        stop = `not run: ${name} had graphics errors`;
+        skipReason = `not run: ${name} had graphics errors`;
       } else if (!rightOutput(row)) {
-        stop = `not run: ${name} gave the wrong output`;
+        skipReason = `not run: ${name} gave the wrong output`;
       } else if (row.median > SKIP_WIDER_MS) {
-        stop = `not run: ${name} already took ${formatMs(row.median)} ms`;
+        skipReason = `not run: ${name} already took ${formatMs(row.median)} ms`;
       }
       await addRow(row);
     }
     if (state.rows.some((row) => row.interruption || usable(row))) break;
   }
-  if (tf.engine().backendInstance) releaseBackend();
+  if (isBackendRunning()) releaseBackend();
   setStatus("Done.");
   offerSustained();
 }
@@ -448,15 +494,15 @@ function cell(text, className) {
 
 function checkCell({ maxError, gpuErrors, gpuErrorCount }) {
   if (gpuErrorCount) return cell(`graphics errors (${gpuErrorCount}): ${gpuErrors[0]}`, "bad");
-  if (maxError <= MATCHES) return cell("matches PyTorch", "good");
-  if (maxError <= CLOSE) return cell(`close: off by up to ${maxError.toFixed(3)}`, "warn");
+  if (maxError <= MAX_FLOAT32_ERROR) return cell("matches PyTorch", "good");
+  if (maxError <= MAX_HALF_PRECISION_ERROR) return cell(`close: off by up to ${maxError.toFixed(3)}`, "warn");
   return cell(`wrong: off by up to ${maxError.toFixed(2)}`, "bad");
 }
 
 function addRow(row) {
   state.rows.push(row);
-  const saved = save("runs", `${state.session}-${state.run}-${row.backend}-${row.variant || "start"}`, {
-    run: state.run,
+  const saved = save("runs", `${state.session}-${state.runsStarted}-${row.backend}-${row.variant || "start"}`, {
+    run: state.runsStarted,
     ...row,
   });
   const backend = backendOf(row);
@@ -516,7 +562,7 @@ async function runSustained() {
   const buckets = Array.from({ length: bucketCount }, () => []);
   let hiddenPasses = 0;
   let error = null;
-  state.sustains += 1;
+  state.sustainedRunsStarted += 1;
   clearGpuErrors();
   el("sustain-rows").replaceChildren();
   el("sustain-stop").hidden = false;
@@ -550,8 +596,8 @@ async function runSustained() {
     );
     el("sustain-rows").append(tr);
   }
-  save("sustained", `${state.session}-${state.run}-${row.backend}-${row.variant}-${state.sustains}`, {
-    run: state.run,
+  save("sustained", `${state.session}-${state.runsStarted}-${row.backend}-${row.variant}-${state.sustainedRunsStarted}`, {
+    run: state.runsStarted,
     backend: row.backend,
     variant: row.variant,
     stopped: state.stop,
@@ -575,10 +621,7 @@ async function runSustained() {
 }
 
 async function keepAwake() {
-  let lock = null;
-  try {
-    lock = await navigator.wakeLock.request("screen");
-  } catch {}
+  const lock = await withoutRejecting(() => navigator.wakeLock.request("screen"));
   if (lock && !state.busy) {
     lock.release().catch(() => {});
     return;
