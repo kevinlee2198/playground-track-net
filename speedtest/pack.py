@@ -28,9 +28,12 @@ import torch.nn as nn
 from models.backbone import UNetBackbone
 
 HEIGHT, WIDTH, IN_CHANNELS = 288, 512, 9
-VARIANTS = {"w16": 16, "w32": 32, "v2": 64}
+BASE_CHANNELS_BY_VARIANT = {"w16": 16, "w32": 32, "v2": 64}
 REFERENCE_STRIDE = 16
-CHUNK_BYTES = 12 * 1024 * 1024
+MAX_PUBLISHED_FILE_BYTES = 32 * 1024 * 1024
+CHUNK_SHARE_OF_FILE_LIMIT = 2
+CHUNK_BASE64_BYTES = MAX_PUBLISHED_FILE_BYTES // CHUNK_SHARE_OF_FILE_LIMIT
+CHUNK_BYTES = CHUNK_BASE64_BYTES // 4 * 3
 
 
 def fixed_input(height: int, width: int, channels: int) -> np.ndarray:
@@ -110,7 +113,7 @@ def conv_macs(model: UNetBackbone, height: int, width: int) -> int:
 
 def write_pack(
     out_dir: Path,
-    variants: dict[str, int] = VARIANTS,
+    variants: dict[str, int] = BASE_CHANNELS_BY_VARIANT,
     height: int = HEIGHT,
     width: int = WIDTH,
     seed: int = 0,

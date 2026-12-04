@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from enum import Enum, auto
 
 from held_out import resolve
 
@@ -12,8 +13,20 @@ HEREDOC = re.compile(r"<<-?[ \t]*\\?(['\"]?)(\w+)\1")
 PIPED_TO = re.compile(r"\|\s*(\S+)")
 PUNCTUATION = ";&|()<>\n"
 SEPARATORS = set(";|()\n")
-SINGLE, DOUBLE, SUBST, SUBSHELL, ARITH, ARITH_PAREN = "'", '"', "$(", "(", "((", "a("
-CODE = (SUBST, SUBSHELL)
+
+
+class OpenScope(Enum):
+    SINGLE_QUOTED = auto()
+    DOUBLE_QUOTED = auto()
+    COMMAND_SUBSTITUTION = auto()
+    SUBSHELL = auto()
+    ARITHMETIC = auto()
+    PARENTHESIS_IN_ARITHMETIC = auto()
+
+
+COMMAND_SCOPES = (OpenScope.COMMAND_SUBSTITUTION, OpenScope.SUBSHELL)
+ARITHMETIC_SCOPES = (OpenScope.ARITHMETIC, OpenScope.PARENTHESIS_IN_ARITHMETIC)
+QUOTE_SCOPES = {"'": OpenScope.SINGLE_QUOTED, '"': OpenScope.DOUBLE_QUOTED}
 
 
 def basename(word: str) -> str:
@@ -30,7 +43,7 @@ def split_heredocs(command: str) -> tuple[str, list[tuple[str, str]]]:
     bodies: list[tuple[str, str]] = []
     pending: list[tuple[str, str | None]] = []
     body: list[str] = []
-    stack: list[str] = []
+    stack: list[OpenScope] = []
     for line in command.split("\n"):
         if not pending:
             line, markers = scan_line(line, stack)
@@ -49,41 +62,43 @@ def split_heredocs(command: str) -> tuple[str, list[tuple[str, str]]]:
     return "\n".join(kept), bodies
 
 
-def scan_line(line: str, stack: list[str]) -> tuple[str, list[re.Match[str]]]:
+def scan_line(line: str, stack: list[OpenScope]) -> tuple[str, list[re.Match[str]]]:
     markers: list[re.Match[str]] = []
     i = 0
     while i < len(line):
         top = stack[-1] if stack else None
         char = line[i]
         step = 1
-        if top == SINGLE:
+        if top is OpenScope.SINGLE_QUOTED:
             if char == "'":
                 stack.pop()
-        elif top in (ARITH, ARITH_PAREN):
-            if line.startswith("))", i) and top == ARITH:
+        elif top in ARITHMETIC_SCOPES:
+            if line.startswith("))", i) and top is OpenScope.ARITHMETIC:
                 stack.pop()
                 step = 2
             elif char == "(":
-                stack.append(ARITH_PAREN)
-            elif char == ")" and top == ARITH_PAREN:
+                stack.append(OpenScope.PARENTHESIS_IN_ARITHMETIC)
+            elif char == ")" and top is OpenScope.PARENTHESIS_IN_ARITHMETIC:
                 stack.pop()
         elif char == "\\":
             step = 2
-        elif line.startswith("$((", i) or (top != DOUBLE and line.startswith("((", i)):
-            stack.append(ARITH)
+        elif line.startswith("$((", i) or (
+            top is not OpenScope.DOUBLE_QUOTED and line.startswith("((", i)
+        ):
+            stack.append(OpenScope.ARITHMETIC)
             step = 3 if char == "$" else 2
         elif line.startswith("$(", i):
-            stack.append(SUBST)
+            stack.append(OpenScope.COMMAND_SUBSTITUTION)
             step = 2
-        elif top == DOUBLE:
+        elif top is OpenScope.DOUBLE_QUOTED:
             if char == '"':
                 stack.pop()
-        elif char in "'\"":
-            stack.append(char)
+        elif char in QUOTE_SCOPES:
+            stack.append(QUOTE_SCOPES[char])
         elif char == "(":
-            stack.append(SUBSHELL)
+            stack.append(OpenScope.SUBSHELL)
         elif char == ")":
-            if top in CODE:
+            if top in COMMAND_SCOPES:
                 stack.pop()
         elif line.startswith("<<<", i):
             step = 3

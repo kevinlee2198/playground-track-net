@@ -5,6 +5,8 @@ import logging
 from contextlib import closing
 from pathlib import Path
 
+import torch
+
 from inference.postprocess import heatmap_to_coordinates, trajectory_rectification
 from inference.tracker import KalmanBallTracker
 from inference.video_preprocess import (
@@ -16,6 +18,7 @@ from inference.video_preprocess import (
     read_frames_at,
     read_source_info,
 )
+from models import load_model
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -189,12 +192,8 @@ def run_inference(args: argparse.Namespace) -> None:
     info = read_source_info(args.video)
     print(f"Reading {args.video} ({info.width}x{info.height})")
 
-    import torch
-
     print(f"Loading model from {args.model}...")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    from models import load_model
-
     model, stored = load_model(args.model, device)
 
     background = None

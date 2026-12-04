@@ -20,7 +20,7 @@ SYSTEM_PYTHON = (
 )
 CWD = "/repo"
 INFER = "main.py infer --video a.mp4 --model m.pt --output o.csv"
-running_pytest = guard_bash.running_pytest
+unpatched_running_pytest = guard_bash.running_pytest
 
 
 @pytest.fixture(autouse=True)
@@ -456,11 +456,12 @@ def test_running_pytest_reads_proc(tmp_path):
     )
     (proc / "self").mkdir()
     (proc / "108").mkdir()
-    assert [pid for pid, _ in running_pytest(str(proc))] == [101, 102, 103, 109]
+    found = unpatched_running_pytest(str(proc))
+    assert [pid for pid, _ in found] == [101, 102, 103, 109]
 
 
 def test_running_pytest_does_not_block_without_proc(tmp_path):
-    assert running_pytest(str(tmp_path / "missing")) == []
+    assert unpatched_running_pytest(str(tmp_path / "missing")) == []
 
 
 @pytest.mark.parametrize(

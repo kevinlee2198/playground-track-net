@@ -1,5 +1,8 @@
 import numpy as np
 
+VELOCITY_PROCESS_NOISE_FACTOR = 2.0
+UNINFORMED_INITIAL_VARIANCE = 1000.0
+
 
 class KalmanBallTracker:
     """Kalman filter for smoothing ball position detections.
@@ -9,8 +12,6 @@ class KalmanBallTracker:
     """
 
     def __init__(self, process_noise: float = 50.0, measurement_noise: float = 5.0):
-        self.x = np.zeros((4, 1), dtype=np.float64)
-
         self.F = np.array(
             [
                 [1, 0, 1, 0],
@@ -30,14 +31,12 @@ class KalmanBallTracker:
         )
 
         self.Q = np.eye(4, dtype=np.float64) * process_noise
-        self.Q[2, 2] *= 2.0
-        self.Q[3, 3] *= 2.0
+        self.Q[2, 2] *= VELOCITY_PROCESS_NOISE_FACTOR
+        self.Q[3, 3] *= VELOCITY_PROCESS_NOISE_FACTOR
 
         self.R = np.eye(2, dtype=np.float64) * measurement_noise
 
-        self.P = np.eye(4, dtype=np.float64) * 1000.0
-
-        self._initialized = False
+        self.reset()
 
     def _predict(self):
         self.x = self.F @ self.x
@@ -70,5 +69,5 @@ class KalmanBallTracker:
 
     def reset(self):
         self.x = np.zeros((4, 1), dtype=np.float64)
-        self.P = np.eye(4, dtype=np.float64) * 1000.0
+        self.P = np.eye(4, dtype=np.float64) * UNINFORMED_INITIAL_VARIANCE
         self._initialized = False

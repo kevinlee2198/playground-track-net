@@ -450,7 +450,7 @@ class TestMedianFrame:
         assert np.allclose(median, 0.2)
 
 
-def _write_moving_square_clip(
+def _write_labelled_frames_on_static_scene(
     tmp_path: Path, num_frames: int
 ) -> tuple[Path, Path, np.ndarray]:
     frames_dir = tmp_path / "frames"
@@ -476,7 +476,9 @@ def _write_moving_square_clip(
 
 class TestDatasetBackground:
     def test_background_is_the_static_scene_in_every_window(self, tmp_path):
-        frames_dir, csv_path, scene = _write_moving_square_clip(tmp_path, 9)
+        frames_dir, csv_path, scene = _write_labelled_frames_on_static_scene(
+            tmp_path, 9
+        )
         with_bg = TrackNetDataset(frames_dir, csv_path, stride=1, background=True)
         without = TrackNetDataset(frames_dir, csv_path, stride=1)
         expected = torch.from_numpy(scene).permute(2, 0, 1).float() / 255.0
@@ -492,14 +494,14 @@ class TestDatasetBackground:
             assert torch.equal(heatmaps, plain_heatmaps)
 
     def test_background_stored_as_uint8_at_model_resolution(self, tmp_path):
-        frames_dir, csv_path, _ = _write_moving_square_clip(tmp_path, 9)
+        frames_dir, csv_path, _ = _write_labelled_frames_on_static_scene(tmp_path, 9)
         ds = TrackNetDataset(frames_dir, csv_path, background=True)
         assert ds.background is not None
         assert ds.background.dtype == np.uint8
         assert ds.background.shape == (288, 512, 3)
 
     def test_background_off_by_default(self, tmp_path):
-        frames_dir, csv_path, _ = _write_moving_square_clip(tmp_path, 9)
+        frames_dir, csv_path, _ = _write_labelled_frames_on_static_scene(tmp_path, 9)
         ds = TrackNetDataset(frames_dir, csv_path)
         assert ds.background is None
         assert ds[0][0].shape == (9, 288, 512)

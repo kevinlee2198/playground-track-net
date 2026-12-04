@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import sys
+from enum import Enum, auto
 
 try:
     from held_out import DATASET_ROOT, HELD_OUT, path_problem, resolve, run_hook
@@ -94,6 +95,11 @@ PYTEST_RUNNING = (
 UNSPLIT_NOTE = " (The command could not be split into words: unbalanced quotes?)"
 
 
+class OptionValue(Enum):
+    SKIPPED = auto()
+    CHECKED = auto()
+
+
 def check_payload(payload: dict) -> str | None:
     """The refusal for this Bash hook input, or None to let the call run."""
     return check_command(payload["tool_input"]["command"], payload.get("cwd"))
@@ -180,8 +186,9 @@ def check_paths(words: list[str], targets: list[str], cwd: str) -> str | None:
                 continue
             reason = check_code(word, cwd)
         else:
-            where = None if i in (first, program) else cwd
-            reason = check_word(word, where, roots_ok=i not in walked)
+            names_a_program = i in (first, program)
+            resolved_against = None if names_a_program else cwd
+            reason = check_word(word, resolved_against, roots_ok=i not in walked)
         if reason:
             return reason
     for target in targets:
@@ -228,13 +235,13 @@ def search_roles(words: list[str], start: int) -> tuple[set, set, bool]:
     pattern = False
     options = True
     recursive = basename(words[start]) not in ("grep", "egrep", "fgrep")
-    value = None
+    next_value: OptionValue | None = None
     for k in range(start + 1, len(words)):
         word = words[k]
-        if value:
-            if value == "skip":
+        if next_value is not None:
+            if next_value is OptionValue.SKIPPED:
                 skipped.add(k)
-            value = None
+            next_value = None
         elif options and word == "--":
             options = False
         elif options and word.startswith("-") and word != "-":
@@ -243,14 +250,14 @@ def search_roles(words: list[str], start: int) -> tuple[set, set, bool]:
             )
             if word in SEARCH_PATTERN or word.startswith("--regexp="):
                 pattern = True
-                value = "skip" if "=" not in word else None
+                next_value = OptionValue.SKIPPED if "=" not in word else None
                 skipped.add(k)
             elif word == "-g" or word.startswith(SEARCH_GLOBS):
                 skipped.add(k)
-                value = "skip" if word == "-g" or "=" not in word else None
+                next_value = OptionValue.SKIPPED if "=" not in word else None
             elif word in SEARCH_VALUES:
                 pattern = pattern or word in ("-f", "--file")
-                value = "keep"
+                next_value = OptionValue.CHECKED
         elif not pattern:
             pattern = True
             skipped.add(k)

@@ -96,9 +96,9 @@ playground-track-net/
     test_training.py    # Trainer loop, metrics, checkpointing, resume, configs (71 tests)
     test_inference.py   # Postprocess, tracker, video preprocess, streaming read (62 tests)
     test_pipeline.py    # End to end: train, evaluate, check-data, infer (streaming), badminton extract-frames (77 tests)
-    test_held_out.py    # The test split and held-out videos need --final; no held-out game in train or val (34 tests)
+    test_held_out.py    # The test split and held-out videos need --final; no held-out game in train or val; the three copies of the held-out list agree (37 tests)
     test_hooks.py       # Guard hooks in .claude/hooks/: held-out paths, --final, memory cap (237 tests)
-    test_labeling.py    # Labelling tool: frame preparation, label CSV, HTTP API, main.py label, the page's script via Node (140 tests)
+    test_labeling.py    # Labelling tool: frame preparation, label CSV, HTTP API, main.py label, the page's script via Node (144 tests)
     js/label_page_test.js # The page's script in a stubbed browser with a fake clock (run by test_labeling.py)
     test_speedtest.py   # Browser speed test: backbone width, weight packs, the page's network and script via Node (23 tests)
     js/speedtest_test.js # The page's pure functions, and its network computed in plain JS against PyTorch's output (run by test_speedtest.py)
@@ -127,12 +127,12 @@ playground-track-net/
 | Training (trainer, AMP, evaluation, resumable checkpoints, configs with `base:`) | Done; five full 30-epoch runs | 71 in `test_training.py` |
 | Inference (postprocess, Kalman tracker, streaming video I/O) | Done; run on one real clip (before it streamed) | 62 in `test_inference.py` |
 | CLI (`train` / `evaluate` / `check-data` / `extract-frames` / `infer` subcommands) | Done | 77 in `test_pipeline.py` |
-| Guards (test split behind `--final`; Claude Code hooks for held-out paths and the memory cap) | Done | 34 in `test_held_out.py`, 237 in `test_hooks.py` |
-| Hand-labelling tool (`main.py label`, local web page) | Done; tried on one real 1080p clip (59 frames labelled) | 140 in `test_labeling.py`, one of which runs 48 cases of the page's script in Node against a stubbed browser (no real browser) |
+| Guards (test split behind `--final`; Claude Code hooks for held-out paths and the memory cap) | Done | 37 in `test_held_out.py`, 237 in `test_hooks.py` |
+| Hand-labelling tool (`main.py label`, local web page) | Done; tried on one real 1080p clip (59 frames labelled) | 144 in `test_labeling.py`, one of which runs 48 cases of the page's script in Node against a stubbed browser (no real browser) |
 | Browser speed test (`speedtest/`: weight packs, a TensorFlow.js page) | Done; run on this laptop's GPU only, no phone yet | 23 in `test_speedtest.py` |
 | Full training run + published weights | Baseline trained and scored on validation ([results](docs/2026-11-16-training-results.md)); no weights published | — |
 
-**Total: 889 tests (about 110 s serially, fully synthetic).** "Done" above means implemented and tested. The tests use synthetic frames only, including a miniature tennis dataset with 1280x720 frames and the real `Label.csv` header, and a miniature badminton dataset of tiny mp4 rally videos written by the tests; `test_pipeline.py` trains, evaluates and runs inference with the real TrackNet at 128x72. They pass on CPU; on a machine with CUDA the Trainer picks the GPU, so the Trainer and pipeline tests run there.
+**Total: 896 tests (about 120 s serially, fully synthetic).** "Done" above means implemented and tested. The tests use synthetic frames only, including a miniature tennis dataset with 1280x720 frames and the real `Label.csv` header, and a miniature badminton dataset of tiny mp4 rally videos written by the tests; `test_pipeline.py` trains, evaluates and runs inference with the real TrackNet at 128x72. They pass on CPU; on a machine with CUDA the Trainer picks the GPU, so the Trainer and pipeline tests run there.
 
 ## Known Issues
 

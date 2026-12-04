@@ -53,12 +53,15 @@ class UpBlock(nn.Module):
         self.conv2 = ConvBlock(out_channels, out_channels)
 
     def forward(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
-        x = self.up(x)
-        if x.shape[2:] != skip.shape[2:]:
-            x = x[:, :, : skip.shape[2], : skip.shape[3]]
+        x = _crop_to_skip_size(self.up(x), skip)
         x = torch.cat([x, skip], dim=1)
         x = self.conv1(x)
         return self.conv2(x)
+
+
+def _crop_to_skip_size(upsampled: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
+    skip_height, skip_width = skip.shape[2:]
+    return upsampled[:, :, :skip_height, :skip_width]
 
 
 class UNetBackbone(nn.Module):

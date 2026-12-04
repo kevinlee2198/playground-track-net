@@ -12,7 +12,11 @@ const SOURCE = [
   fs.readFileSync(path.join(STATIC, "page.js"), "utf8"),
   ";globalThis.__state = state;",
 ].join("\n");
-const RECT = { left: 0, top: 0, width: 800, height: 450 };
+const SOURCE_WIDTH = 160, SOURCE_HEIGHT = 90;
+const SCALE = 5;
+const RECT = { left: 0, top: 0, width: SOURCE_WIDTH * SCALE, height: SOURCE_HEIGHT * SCALE };
+const IMAGE = { LOAD: "load", FAIL: "fail", NEVER: "never" };
+const REPLY = { HOLD: "hold", NETWORK_ERROR: "network" };
 
 function context(canvas, calls) {
   return new Proxy({}, {
@@ -24,11 +28,11 @@ function context(canvas, calls) {
   });
 }
 
-function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr = 1 } = {}) {
+function makePage({ frames = 5, labels = {}, image = () => IMAGE.LOAD, respond, dpr = 1 } = {}) {
   const clock = { now: 1000 };
   const calls = [], requests = [], held = [], loads = {}, imageUrls = [];
   let rafQueue = [];
-  const layout = { rect: { ...RECT }, innerWidth: 800, innerHeight: 480, barHeight: 30 };
+  const layout = { viewRect: { ...RECT }, innerWidth: 800, innerHeight: 480, barHeight: 30 };
   const winListeners = {}, docListeners = {}, cssVars = {};
   function element(id) {
     const listeners = {};
@@ -36,7 +40,7 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
       id, hidden: id === "mag" || id === "help", style: {}, width: 300, height: 150, textContent: "",
       classList: { set: new Set(), toggle(c, on) { if (on) this.set.add(c); else this.set.delete(c); } },
       getContext: () => context(id, calls),
-      getBoundingClientRect: () => (id === "bar" ? { height: layout.barHeight } : { ...layout.rect }),
+      getBoundingClientRect: () => (id === "bar" ? { height: layout.barHeight } : { ...layout.viewRect }),
       listeners,
       addEventListener: (type, fn) => { listeners[type] = fn; },
       fire: (type, e) => listeners[type](e),
@@ -52,10 +56,10 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
       loads[frame] = (loads[frame] || 0) + 1;
       const how = image(frame, loads[frame]);
       Promise.resolve().then(() => {
-        if (how === "load") {
-          Object.assign(this, { complete: true, naturalWidth: 160, naturalHeight: 90 });
+        if (how === IMAGE.LOAD) {
+          Object.assign(this, { complete: true, naturalWidth: SOURCE_WIDTH, naturalHeight: SOURCE_HEIGHT });
           this.onload();
-        } else if (how === "fail") {
+        } else if (how === IMAGE.FAIL) {
           this.complete = true;
           this.onerror();
         }
@@ -92,11 +96,12 @@ function makePage({ frames = 5, labels = {}, image = () => "load", respond, dpr 
       requests.push(req);
       if (url === "/api/state")
         return answer(200, {
-          frames, width: 160, height: 90, run: "run1", write_token: "token1", labels: structuredClone(labels),
+          frames, width: SOURCE_WIDTH, height: SOURCE_HEIGHT, frame_cache_buster: "run1",
+          write_token: "token1", labels: structuredClone(labels),
         });
       const reply = (respond || defaultRespond)(req);
-      if (reply === "network") throw new TypeError("Failed to fetch");
-      if (reply === "hold") {
+      if (reply === REPLY.NETWORK_ERROR) throw new TypeError("Failed to fetch");
+      if (reply === REPLY.HOLD) {
         return new Promise((resolve) => held.push(() => resolve(answer(200, defaultRespond(req).body))));
       }
       return answer(reply.status, reply.body);
@@ -156,13 +161,14 @@ test("a click after looking saves that pixel, with the write token, and moves on
   page.click(400, 225);
   await page.settle();
   const [put] = page.puts();
+  const atPixelCentre = { visibility: 1, x: 400 / SCALE - 0.5, y: 225 / SCALE - 0.5 };
   assert.equal(put.url, "/api/labels/0");
-  assert.deepEqual(JSON.parse(put.body), { visibility: 1, x: 79.5, y: 44.5 });
+  assert.deepEqual(JSON.parse(put.body), atPixelCentre);
   assert.equal(put.headers["X-Label-Write-Token"], "token1");
   assert.ok(page.imageUrls.length > 0);
   assert.ok(page.imageUrls.every((url) => url.endsWith("?run=run1")), page.imageUrls);
   assert.equal(page.state.current, 1);
-  assert.deepEqual(page.state.labels[0], { visibility: 1, x: 79.5, y: 44.5 });
+  assert.deepEqual(page.state.labels[0], atPixelCentre);
 });
 
 test("shift-click saves hard to see (2)", async () => {
@@ -386,7 +392,7 @@ test("a click during which the view moved or changed size is refused", async () 
   const page = await makePage().start();
   await page.look();
   page.pointerDown(400, 225);
-  page.layout.rect = { left: 0, top: 0, width: 760, height: 427.5 };
+  page.layout.viewRect = { left: 0, top: 0, width: 760, height: 427.5 };
   page.fireWindow("resize");
   page.paint();
   page.pointerUp(400, 225);
@@ -403,7 +409,7 @@ test("a click during which the view only moved, keeping its size, is refused", a
   const page = await makePage().start();
   await page.look();
   page.pointerDown(400, 225);
-  page.layout.rect = { ...RECT, top: 12 };
+  page.layout.viewRect = { ...RECT, top: 12 };
   page.pointerUp(400, 225);
   await page.show();
   assert.equal(page.puts().length, 0);
@@ -429,7 +435,7 @@ test("the arrow keys, A and D move at once", async () => {
 });
 
 test("a frame whose image never loads cannot be labelled", async () => {
-  const page = await makePage({ image: (frame) => (frame === 0 ? "never" : "load") }).start();
+  const page = await makePage({ image: (frame) => (frame === 0 ? IMAGE.NEVER : IMAGE.LOAD) }).start();
   await page.look();
   page.click();
   page.key("n");
@@ -439,7 +445,9 @@ test("a frame whose image never loads cannot be labelled", async () => {
 });
 
 test("a frame whose image failed is loaded again when shown again", async () => {
-  const page = await makePage({ image: (frame, attempt) => (frame === 0 && attempt === 1 ? "fail" : "load") }).start();
+  const page = await makePage({
+    image: (frame, attempt) => (frame === 0 && attempt === 1 ? IMAGE.FAIL : IMAGE.LOAD),
+  }).start();
   await page.look();
   page.click();
   await page.show();
@@ -614,7 +622,7 @@ test("a failed save stays, shows the error, and the next click works", async () 
 });
 
 test("one change at a time: a key or click while saving is refused, in red", async () => {
-  const page = await makePage({ respond: () => "hold" }).start();
+  const page = await makePage({ respond: () => REPLY.HOLD }).start();
   await page.look();
   page.key("n");
   page.key("ArrowRight");
@@ -630,7 +638,7 @@ test("one change at a time: a key or click while saving is refused, in red", asy
 });
 
 test("a refusal during a save outlasts the save's result, until the next input", async () => {
-  const page = await makePage({ respond: () => "hold" }).start();
+  const page = await makePage({ respond: () => REPLY.HOLD }).start();
   await page.look();
   page.click();
   page.key("Backspace");
@@ -659,7 +667,7 @@ test("a save the server refused says NOT saved; one with no answer may have been
   page.click();
   await page.show();
   assert.equal(page.status.split("   ·   ")[0], "Frame 0 NOT saved (400 visibility 1 needs x in 0-159, got 160)");
-  reply = "network";
+  reply = REPLY.NETWORK_ERROR;
   page.click();
   await page.show();
   assert.equal(page.status.split("   ·   ")[0],
@@ -676,7 +684,7 @@ test("a save the server refused says NOT saved; one with no answer may have been
 
 test("a clear with no answer may have been made", async () => {
   const page = await makePage({
-    labels: { 0: { visibility: 0, x: null, y: null } }, respond: () => "network",
+    labels: { 0: { visibility: 0, x: null, y: null } }, respond: () => REPLY.NETWORK_ERROR,
   }).start();
   page.key("ArrowLeft");
   page.key("Backspace");
@@ -694,7 +702,7 @@ test("this frame's label is drawn as a ring round its position", async () => {
   page.calls.length = 0;
   page.paint();
   const ring = page.calls.find((c) => c.canvas === "view" && c.call === "arc"
-    && c.args[2] === 7 * 5 + 3);
+    && c.args[2] === 7 * SCALE + 3);
   assert.ok(ring, "no ring drawn");
   assert.deepEqual(ring.args.slice(0, 2), [400, 225]);
   const stroke = page.calls.find((c) => c.canvas === "view" && c.call === "stroke");
@@ -754,11 +762,11 @@ test("the magnifier follows the view when the window is resized", async () => {
   page.els.view.fire("pointermove", { clientX: 400, clientY: 225 });
   page.paint();
   const lastMagImage = () => page.calls.filter((c) => c.canvas === "mag" && c.call === "drawImage").at(-1);
-  assert.equal(lastMagImage().args[1], 80 - 20.5);
-  page.layout.rect = { left: 0, top: 0, width: 400, height: 225 };
+  assert.equal(lastMagImage().args[1], 400 / SCALE - 20.5);
+  page.layout.viewRect = { left: 0, top: 0, width: RECT.width / 2, height: RECT.height / 2 };
   page.fireWindow("resize");
   page.paint();
-  assert.equal(lastMagImage().args[1], 160 - 20.5);
+  assert.equal(lastMagImage().args[1], 400 / (SCALE / 2) - 20.5);
 });
 
 test("help, Escape, T, G and modifier keys", async () => {

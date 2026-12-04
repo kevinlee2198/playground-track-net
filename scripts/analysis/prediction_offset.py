@@ -39,6 +39,7 @@ from training.run import (
 )
 
 NEAR_PX = 10.0
+MIN_GROUP_COLUMN_WIDTH = 7
 
 
 def format_offsets(offsets: list[tuple[float, float]], mirrored: bool) -> str:
@@ -113,7 +114,7 @@ def main() -> None:
             v for (_, m), values in offsets.items() if m == mirrored for v in values
         ]
         print(f"{split} {format_offsets(pooled, mirrored)}")
-    pad = max([7, *(len(group) for group, _ in offsets)])
+    pad = max([MIN_GROUP_COLUMN_WIDTH, *(len(group) for group, _ in offsets)])
     for (group, mirrored), values in sorted(offsets.items()):
         print(f"  {group:{pad}s} {format_offsets(values, mirrored)}")
 

@@ -12,8 +12,8 @@ const SCRIPTS = ["pack_math.js", "bench.js"].map((name) => ({
   source: fs.readFileSync(path.join(STATIC, name), "utf8"),
 }));
 
-const MATCHES = 2e-3;
-const CLOSE = 5e-2;
+const MAX_FLOAT32_ERROR = 2e-3;
+const MAX_HALF_PRECISION_ERROR = 5e-2;
 const SKIP_WIDER_MS = 1000;
 const MAX_HIDDEN_PASSES = 5;
 const RUN_TIMEOUT_MS = 120000;
@@ -28,6 +28,14 @@ const SAVED = "Results saved where Claude can read them.";
 const NOT_SAVED = "The results could not be saved from this page. Send a screenshot of the table instead.";
 const TIMING = { minRuns: 3, maxRuns: 40, budgetMs: 6000 };
 const DOC_ID = /^[A-Za-z0-9_\-.~:@+]+$/;
+
+const START = { ok: "ok", unavailable: "unavailable", throws: "throws", hangs: "hangs" };
+const startsOnCall = (call, how) => (callIndex) => (callIndex === call ? how : START.ok);
+const WRITE = { ok: "ok", rejects: "rejects", never: "never", answeredAfter: (ms) => ({ answeredAfterMs: ms }) };
+const FETCH = { ok: "ok", never: "never", httpError: (status) => ({ httpStatus: status }) };
+const CLAUDE = { ok: "ok", absent: "absent", useThrows: "use throws", useNull: "use null", useRejects: "use rejects" };
+const WAKE_LOCK = { granted: "granted", refused: "refused", absent: "absent" };
+const DEFAULT_PASS = { ms: 10 };
 
 const EPOCH = Date.UTC(2026, 11, 2, 9, 0, 0);
 const INPUT = { height: 4, width: 6, channels: 9 };
@@ -156,11 +164,11 @@ function makePage(options = {}) {
     backends: {},
     passes: () => ({}),
     buildFails: () => false,
-    store: () => "ok",
-    claude: "ok",
-    wakeLock: "granted",
+    store: () => WRITE.ok,
+    claude: CLAUDE.ok,
+    wakeLock: WAKE_LOCK.granted,
     tf: true,
-    fetches: () => "ok",
+    fetches: () => FETCH.ok,
     manifestStatus: 200,
     file: (name, buffer) => buffer,
     ...options,
@@ -211,7 +219,7 @@ function makePage(options = {}) {
 
   const variantNamed = (name) => manifest.variants.find((variant) => variant.name === name);
   const specOf = (build, n) => ({
-    ms: 10,
+    ...DEFAULT_PASS,
     ...o.passes({ backend: build.backend, variant: build.variant, n, build: build.index }),
   });
 
@@ -272,10 +280,12 @@ function makePage(options = {}) {
             entry.settledAt = clock.now;
           };
           const how = o.store(entry);
-          if (how === "never") return new Promise(() => {});
-          if (typeof how === "number") return new Promise((resolve) => setTimeoutFake(() => resolve(settle()), how));
+          if (how === WRITE.never) return new Promise(() => {});
+          if (how.answeredAfterMs !== undefined) {
+            return new Promise((resolve) => setTimeoutFake(() => resolve(settle()), how.answeredAfterMs));
+          }
           settle();
-          return how === "rejects" ? Promise.reject(new page.Error("quota exceeded")) : Promise.resolve();
+          return how === WRITE.rejects ? Promise.reject(new page.Error("quota exceeded")) : Promise.resolve();
         },
       }),
     }),
@@ -291,13 +301,13 @@ function makePage(options = {}) {
   };
   window.self = window;
   window.top = window;
-  if (o.claude !== "absent") {
+  if (o.claude !== CLAUDE.absent) {
     window.claude = {
       use(what) {
         assert.equal(what, "db");
-        if (o.claude === "use throws") throw new page.Error("no such capability");
-        if (o.claude === "use null") return Promise.resolve(null);
-        if (o.claude === "use rejects") return Promise.reject(new page.Error("refused"));
+        if (o.claude === CLAUDE.useThrows) throw new page.Error("no such capability");
+        if (o.claude === CLAUDE.useNull) return Promise.resolve(null);
+        if (o.claude === CLAUDE.useRejects) return Promise.reject(new page.Error("refused"));
         return Promise.resolve(db);
       },
     };
@@ -309,11 +319,11 @@ function makePage(options = {}) {
     }
   }
   const navigator = { userAgent: "TestPhone/1.0", hardwareConcurrency: 8, gpu: {} };
-  if (o.wakeLock !== "absent") {
+  if (o.wakeLock !== WAKE_LOCK.absent) {
     navigator.wakeLock = {
       request(type) {
         assert.equal(type, "screen");
-        if (o.wakeLock === "refused") return Promise.reject(new page.Error("NotAllowedError"));
+        if (o.wakeLock === WAKE_LOCK.refused) return Promise.reject(new page.Error("NotAllowedError"));
         const lock = { released: false, release: async () => (lock.released = true) };
         page.locks.push(lock);
         return Promise.resolve(lock);
@@ -325,8 +335,8 @@ function makePage(options = {}) {
     page.fetches[url] = (page.fetches[url] || 0) + 1;
     note("fetch", url);
     const how = o.fetches(url, page.fetches[url] - 1);
-    if (how === "never") return new Promise(() => {});
-    if (typeof how === "number") return { ok: false, status: how };
+    if (how === FETCH.never) return new Promise(() => {});
+    if (how.httpStatus !== undefined) return { ok: false, status: how.httpStatus };
     if (url === "manifest.json") {
       return {
         ok: o.manifestStatus === 200,
@@ -396,7 +406,7 @@ function makePage(options = {}) {
     version: { tfjs: "4.22.0" },
     getBackend: () => engine.backendName,
     setBackend(name) {
-      const plan = o.backends[name] || "ok";
+      const plan = o.backends[name] || START.ok;
       const how = typeof plan === "function" ? plan(startCalls[name]++) : plan;
       note("setBackend", name);
       engine.backendName = name;
@@ -405,12 +415,12 @@ function makePage(options = {}) {
         return Promise.resolve(true);
       }
       engine.backendInstance = null;
-      if (how === "hangs") {
+      if (how === START.hangs) {
         engine.pending = true;
         return new Promise(() => {});
       }
-      if (how === "throws") return Promise.reject(new page.Error(`no ${name} adapter`));
-      if (how === "unavailable") return Promise.resolve(false);
+      if (how === START.throws) return Promise.reject(new page.Error(`no ${name} adapter`));
+      if (how === START.unavailable) return Promise.resolve(false);
       engine.registry[name] = startBackend(name);
       engine.backendInstance = engine.registry[name];
       return Promise.resolve(true);
@@ -440,11 +450,13 @@ function makePage(options = {}) {
         forward() {
           const spec = specOf(build, build.passes);
           build.passes += 1;
-          if (spec.hides) page.setHidden(true);
+          if (spec.hidesForGood) page.setHidden(true);
           const device = active.device;
-          if ("gpuError" in spec) device.fire("uncapturederror", spec.gpuError === null ? {} : { error: { message: spec.gpuError } });
-          for (let i = 1; i <= (spec.gpuErrors || 0); i++) device.fire("uncapturederror", { error: { message: `error ${i}` } });
-          if (spec.deviceLost) device.lose(spec.deviceLost);
+          if ("gpuErrorMessage" in spec) {
+            device.fire("uncapturederror", spec.gpuErrorMessage === null ? {} : { error: { message: spec.gpuErrorMessage } });
+          }
+          for (let i = 1; i <= (spec.gpuErrorCount || 0); i++) device.fire("uncapturederror", { error: { message: `error ${i}` } });
+          if (spec.deviceLostReason) device.lose(spec.deviceLostReason);
           if (spec.throws) throw new page.Error(spec.throws);
           if (spec.hideDuring) {
             setTimeoutFake(() => {
@@ -671,7 +683,7 @@ const tests = {
   },
 
   async "an attempt record is saved, and its write settled, before each network is built"() {
-    const page = await makePage({ store: () => 700 }).press("run");
+    const page = await makePage({ store: () => WRITE.answeredAfter(700) }).press("run");
     const session = page.state.session;
     assert.deepEqual(
       page.log.filter((entry) => entry.what === "set" || entry.what === "build").map((entry) => `${entry.what} ${entry.detail}`),
@@ -705,9 +717,9 @@ const tests = {
 
   async "WebGPU not available, throwing or hanging: one All sizes row says why, then the networks run on WebGL"() {
     const ways = [
-      ["unavailable", "WebGPU is not available in this browser"],
-      ["throws", "WebGPU did not start: no webgpu adapter"],
-      ["hangs", "WebGPU did not start: starting WebGPU: nothing after 30 s"],
+      [START.unavailable, "WebGPU is not available in this browser"],
+      [START.throws, "WebGPU did not start: no webgpu adapter"],
+      [START.hangs, "WebGPU did not start: starting WebGPU: nothing after 30 s"],
     ];
     for (const [how, reason] of ways) {
       const page = await makePage({ backends: { webgpu: how } }).press("run");
@@ -737,11 +749,11 @@ const tests = {
 
   async "a later network whose backend fails to start again shows that start's error"() {
     const ways = [
-      ["unavailable", "WebGPU is not available in this browser"],
-      ["hangs", `WebGPU did not start: starting WebGPU: nothing after ${START_TIMEOUT_MS / 1000} s`],
+      [START.unavailable, "WebGPU is not available in this browser"],
+      [START.hangs, `WebGPU did not start: starting WebGPU: nothing after ${START_TIMEOUT_MS / 1000} s`],
     ];
     for (const [how, reason] of ways) {
-      const page = await makePage({ backends: { webgpu: (call) => (call === 1 ? how : "ok") } }).press("run");
+      const page = await makePage({ backends: { webgpu: startsOnCall(1, how) } }).press("run");
       assert.deepEqual(page.rows().map((row) => row.cells[0]), ["10.0", reason, "not run: 1/4 width failed"], how);
       assert.equal(page.records("runs")[1].record.error, reason);
       assert.deepEqual(page.builds.map((build) => build.variant), ["w8"]);
@@ -842,11 +854,11 @@ const tests = {
   },
 
   async "a wrong output, or NaN, stops the wider ones, is not marked good and is not offered for the long run"() {
-    for (const wrong of [{ error: CLOSE * 1.02 }, { nan: true }]) {
+    for (const wrong of [{ error: MAX_HALF_PRECISION_ERROR * 1.02 }, { nan: true }]) {
       const page = await makePage({ passes: ({ backend, variant }) => (backend === "webgpu" && variant === "w8" ? wrong : {}) })
         .press("run");
       const rows = page.rows();
-      const shown = wrong.nan ? "NaN" : (CLOSE * 1.02).toFixed(2);
+      const shown = wrong.nan ? "NaN" : (MAX_HALF_PRECISION_ERROR * 1.02).toFixed(2);
       assert.deepEqual(pick(rows[0], ["cells", "classes"]), {
         cells: ["10.0", "100.0", `wrong: off by up to ${shown}`],
         classes: ["number", "number", "bad"],
@@ -862,13 +874,13 @@ const tests = {
         assert.equal(record.maxError, null);
         assert.equal(record.meanError, null);
       } else {
-        assert.ok(Math.abs(record.maxError - CLOSE * 1.02) < 1e-6, `maxError ${record.maxError}`);
+        assert.ok(Math.abs(record.maxError - MAX_HALF_PRECISION_ERROR * 1.02) < 1e-6, `maxError ${record.maxError}`);
       }
     }
   },
 
-  async "the output cell says matches, close or wrong at either side of MATCHES and CLOSE"() {
-    const errors = { w8: MATCHES * 0.99, w16: MATCHES * 1.01, v2: 0.0499 };
+  async "the output cell says matches, close or wrong at either side of MAX_FLOAT32_ERROR and MAX_HALF_PRECISION_ERROR"() {
+    const errors = { w8: MAX_FLOAT32_ERROR * 0.99, w16: MAX_FLOAT32_ERROR * 1.01, v2: 0.0499 };
     const page = await makePage({ passes: ({ variant }) => ({ error: errors[variant] }) }).press("run");
     const { height, width } = INPUT;
     page.manifest.variants.forEach((variant) => {
@@ -932,7 +944,7 @@ const tests = {
   },
 
   async "a network that fails while the page is hidden pauses, and is run again once the page is back"() {
-    const page = makePage({ passes: ({ build, n }) => (build === 0 && n === 2 ? { hides: true, hangs: true } : {}) });
+    const page = makePage({ passes: ({ build, n }) => (build === 0 && n === 2 ? { hidesForGood: true, hangs: true } : {}) });
     const pauses = await pressThroughPauses(page, "run");
     assert.equal(pauses.length, 1);
     assert.ok(pauses[0] >= RUN_TIMEOUT_MS);
@@ -953,7 +965,7 @@ const tests = {
   async "a network that fails while hidden on both tries is given up as interrupted; the wider ones run, WebGL does not"() {
     const page = makePage({
       passes: ({ variant, n }) =>
-        variant === "w8" && n === 1 ? { hides: true, throws: "context lost" } : variant === "w16" ? { throws: "out of memory" } : {},
+        variant === "w8" && n === 1 ? { hidesForGood: true, throws: "context lost" } : variant === "w16" ? { throws: "out of memory" } : {},
     });
     const pauses = await pressThroughPauses(page, "run");
     assert.equal(pauses.length, 1);
@@ -969,7 +981,7 @@ const tests = {
   },
 
   async "records are written one at a time, each after the last has settled"() {
-    const page = await makePage({ store: () => 700 }).press("run");
+    const page = await makePage({ store: () => WRITE.answeredAfter(700) }).press("run");
     assert.equal(page.sets.length, 7);
     assert.equal(page.maxInFlight, 1);
     for (let i = 1; i < page.sets.length; i++) {
@@ -979,7 +991,7 @@ const tests = {
   },
 
   async "a write the store refuses once is tried again after SAVE_RETRY_MS and counts as saved"() {
-    const refusedOnce = ({ collection, id, tries }) => (collection === "runs" && id.endsWith("w8") && tries === 0 ? "rejects" : "ok");
+    const refusedOnce = ({ collection, id, tries }) => (collection === "runs" && id.endsWith("w8") && tries === 0 ? WRITE.rejects : WRITE.ok);
     const page = await makePage({ store: refusedOnce }).press("run");
     const w8 = page.sets.filter((entry) => entry.collection === "runs" && entry.id.endsWith("w8"));
     assert.equal(w8.length, 2);
@@ -991,7 +1003,7 @@ const tests = {
   },
 
   async "a write refused twice says the results could not be saved, and later records are still tried"() {
-    const refused = ({ collection, id }) => (collection === "runs" && id.endsWith("w8") ? "rejects" : "ok");
+    const refused = ({ collection, id }) => (collection === "runs" && id.endsWith("w8") ? WRITE.rejects : WRITE.ok);
     const page = await makePage({ store: refused }).press("run");
     assert.deepEqual(page.logged("set").map((entry) => entry.detail), [
       "sessions/1",
@@ -1010,7 +1022,7 @@ const tests = {
   },
 
   async "without a store the page still runs and says the results could not be saved"() {
-    for (const claude of ["absent", "use throws", "use null", "use rejects"]) {
+    for (const claude of [CLAUDE.absent, CLAUDE.useThrows, CLAUDE.useNull, CLAUDE.useRejects]) {
       const page = await makePage({ claude }).press("run");
       assert.equal(page.status, "Done.", claude);
       assert.equal(page.rows().length, 3, claude);
@@ -1021,7 +1033,7 @@ const tests = {
   },
 
   async "a write the store never answers fails after SAVE_TIMEOUT_MS, is not retried, and the records behind it are written"() {
-    const hung = ({ collection, id }) => (collection === "runs" && id.endsWith("w16") ? "never" : "ok");
+    const hung = ({ collection, id }) => (collection === "runs" && id.endsWith("w16") ? WRITE.never : WRITE.ok);
     const page = await makePage({ store: hung }).press("run");
     const rowsAt = page.logged("row").map((entry) => entry.at);
     const buildsAt = page.logged("build").map((entry) => entry.at);
@@ -1042,7 +1054,7 @@ const tests = {
 
   async "after a session write times out, a second Run writes its session record under its own id"() {
     const page = await makePage({
-      store: ({ collection, id }) => (collection === "sessions" && id.endsWith("-1") ? "never" : "ok"),
+      store: ({ collection, id }) => (collection === "sessions" && id.endsWith("-1") ? WRITE.never : WRITE.ok),
     }).press("run");
     await page.press("run");
     const sessions = page.records("sessions");
@@ -1071,7 +1083,7 @@ const tests = {
     const second = page.click("run");
     await page.drive(second);
     await page.drive(first);
-    assert.equal(page.state.run, 1);
+    assert.equal(page.state.runsStarted, 1);
     assert.equal(page.builds.length, 3);
     assert.equal(page.records("sessions").length, 1);
     assert.equal(page.records("runs").length, 3);
@@ -1101,7 +1113,7 @@ const tests = {
   },
 
   async "weights that cannot be downloaded, after one more try, fail that network only, and WebGL is not tried"() {
-    const page = await makePage({ fetches: (url) => (url === "w8-0.bin" ? 503 : "ok") }).press("run");
+    const page = await makePage({ fetches: (url) => (url === "w8-0.bin" ? FETCH.httpError(503) : FETCH.ok) }).press("run");
     assert.equal(page.fetches["w8-0.bin"], 2);
     assert.deepEqual(page.rows().map((row) => row.cells[0]), ["w8-0.bin: HTTP 503", "10.0", "10.0"]);
     assert.deepEqual(pick(page.records("runs")[0].record, ["error", "interruption"]), {
@@ -1114,16 +1126,16 @@ const tests = {
   },
 
   async "a file that fails once is fetched again and the network runs"() {
-    for (const first of [503, "never"]) {
-      const page = await makePage({ fetches: (url, attempt) => (url === "w16-1.bin" && attempt === 0 ? first : "ok") }).press("run");
-      assert.equal(page.fetches["w16-1.bin"], 2, first);
-      assert.deepEqual(page.rows().map((row) => row.cells[2]), ["matches PyTorch", "matches PyTorch", "matches PyTorch"], first);
-      if (first === "never") assert.ok(page.clock.now >= DOWNLOAD_TIMEOUT_MS);
+    for (const [label, first] of [["HTTP 503", FETCH.httpError(503)], ["never", FETCH.never]]) {
+      const page = await makePage({ fetches: (url, attempt) => (url === "w16-1.bin" && attempt === 0 ? first : FETCH.ok) }).press("run");
+      assert.equal(page.fetches["w16-1.bin"], 2, label);
+      assert.deepEqual(page.rows().map((row) => row.cells[2]), ["matches PyTorch", "matches PyTorch", "matches PyTorch"], label);
+      if (first === FETCH.never) assert.ok(page.clock.now >= DOWNLOAD_TIMEOUT_MS);
     }
   },
 
   async "a file that never answers fails after two timeouts"() {
-    const page = await makePage({ fetches: (url) => (url === "w8-1.bin" ? "never" : "ok") }).press("run");
+    const page = await makePage({ fetches: (url) => (url === "w8-1.bin" ? FETCH.never : FETCH.ok) }).press("run");
     assert.equal(page.fetches["w8-1.bin"], 2);
     const message = `w8-1.bin: nothing after ${DOWNLOAD_TIMEOUT_MS / 1000} s`;
     assert.deepEqual(page.rows()[0].cells, [message]);
@@ -1134,7 +1146,7 @@ const tests = {
   },
 
   async "the manifest is fetched again once, then the run stops"() {
-    const again = await makePage({ fetches: (url, attempt) => (url === "manifest.json" && attempt === 0 ? 500 : "ok") }).press("run");
+    const again = await makePage({ fetches: (url, attempt) => (url === "manifest.json" && attempt === 0 ? FETCH.httpError(500) : FETCH.ok) }).press("run");
     assert.equal(again.fetches["manifest.json"], 2);
     assert.equal(again.status, "Done.");
     const never = await makePage({ manifestStatus: 404 }).press("run");
@@ -1143,7 +1155,7 @@ const tests = {
   },
 
   async "when every network's weights fail, the backend started for them is still released"() {
-    const page = await makePage({ fetches: (url) => (url.endsWith(".bin") ? 503 : "ok") }).press("run");
+    const page = await makePage({ fetches: (url) => (url.endsWith(".bin") ? FETCH.httpError(503) : FETCH.ok) }).press("run");
     assert.equal(page.status, "Done.");
     assert.equal(page.builds.length, 0);
     assert.deepEqual(page.logged("setBackend").map((entry) => entry.detail), ["webgpu"]);
@@ -1271,7 +1283,7 @@ const tests = {
   },
 
   async "a refused or missing wake lock: the device line says the screen may lock and the session record says so"() {
-    for (const wakeLock of ["refused", "absent"]) {
+    for (const wakeLock of [WAKE_LOCK.refused, WAKE_LOCK.absent]) {
       const page = await makePage({ wakeLock }).press("run");
       assert.ok(
         page.els.device.textContent.endsWith(
@@ -1322,7 +1334,7 @@ const tests = {
   },
 
   async "graphics errors during a network: the first ones kept with the count, the row unusable, the wider ones not run"() {
-    const page = await makePage({ passes: ({ variant, n }) => (variant === "w16" && n === 1 ? { gpuErrors: 25 } : {}) }).press("run");
+    const page = await makePage({ passes: ({ variant, n }) => (variant === "w16" && n === 1 ? { gpuErrorCount: 25 } : {}) }).press("run");
     const records = page.records("runs").map((entry) => entry.record);
     assert.deepEqual(pick(records[1], ["gpuErrors", "gpuErrorCount"]), {
       gpuErrors: Array.from({ length: MAX_GPU_ERRORS_KEPT }, (_, i) => `error ${i + 1}`),
@@ -1339,14 +1351,14 @@ const tests = {
   },
 
   async "a lost device is noted, unless it was destroyed, and an error with no message is noted as unknown"() {
-    const lost = await makePage({ passes: ({ variant, n }) => (variant === "w16" && n === 1 ? { deviceLost: "unknown" } : {}) })
+    const lost = await makePage({ passes: ({ variant, n }) => (variant === "w16" && n === 1 ? { deviceLostReason: "unknown" } : {}) })
       .press("run");
     assert.deepEqual(pick(lost.records("runs")[1].record, ["gpuErrors", "gpuErrorCount"]), {
       gpuErrors: ["device lost: the device was lost (unknown)"],
       gpuErrorCount: 1,
     });
     const destroyed = await makePage({
-      passes: ({ variant, n }) => (variant !== "w16" ? {} : n === 1 ? { deviceLost: "destroyed" } : n === 2 ? { gpuError: null } : {}),
+      passes: ({ variant, n }) => (variant !== "w16" ? {} : n === 1 ? { deviceLostReason: "destroyed" } : n === 2 ? { gpuErrorMessage: null } : {}),
     }).press("run");
     assert.deepEqual(pick(destroyed.records("runs")[1].record, ["gpuErrors", "gpuErrorCount"]), {
       gpuErrors: ["unknown error"],

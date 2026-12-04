@@ -212,6 +212,7 @@ def build_dataset(
                 stride=stride,
                 transform=transform,
                 background=background,
+                group=c.group,
             )
             for c in clips
         ]
