@@ -24,12 +24,13 @@ import csv
 import os
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import numpy as np
 from scipy import ndimage
 
-HALF = 16
+CROP_HALF = 16
 NEIGHBOURS = 3
 STEP = 2
 DIFF_THRESHOLD = 30
@@ -39,7 +40,18 @@ MOVING = 3.0
 HELD_OUT_NAMES = {"game8", "game9", "game10", "Test"}
 
 
-def measure_clip(clip: Path) -> list[tuple[float, ...]]:
+class BallMeasurement(NamedTuple):
+    blob_minus_label_x: float
+    blob_minus_label_y: float
+    speed_x_or_nan: float
+    speed_y_or_nan: float
+    label_x: float
+    label_y: float
+    frame_width: int
+    frame_height: int
+
+
+def measure_clip(clip: Path) -> list[BallMeasurement]:
     with open(clip / "Label.csv", newline="") as f:
         rows = list(csv.DictReader(f))
     cache: dict[int, np.ndarray] = {}
@@ -58,7 +70,7 @@ def measure_clip(clip: Path) -> list[tuple[float, ...]]:
             return None
         return float(rows[i]["x-coordinate"]), float(rows[i]["y-coordinate"])
 
-    measured = []
+    measured: list[BallMeasurement] = []
     for i in range(NEIGHBOURS, len(rows) - NEIGHBOURS, STEP):
         here = position(i)
         if here is None:
@@ -71,9 +83,14 @@ def measure_clip(clip: Path) -> list[tuple[float, ...]]:
             vx = vy = float("nan")
         xi, yi = round(x), round(y)
         height, width = frame(i).shape[:2]
-        if not (HALF <= xi < width - HALF and HALF <= yi < height - HALF):
+        if not (
+            CROP_HALF <= xi < width - CROP_HALF and CROP_HALF <= yi < height - CROP_HALF
+        ):
             continue
-        crop = (slice(yi - HALF, yi + HALF + 1), slice(xi - HALF, xi + HALF + 1))
+        crop = (
+            slice(yi - CROP_HALF, yi + CROP_HALF + 1),
+            slice(xi - CROP_HALF, xi + CROP_HALF + 1),
+        )
         background = np.median(
             [
                 frame(j)[crop]
@@ -87,12 +104,14 @@ def measure_clip(clip: Path) -> list[tuple[float, ...]]:
         if count == 0:
             continue
         centres = ndimage.center_of_mass(diff, labeled, range(1, count + 1))
-        nearest = int(np.argmin([np.hypot(cy - HALF, cx - HALF) for cy, cx in centres]))
+        nearest = int(
+            np.argmin([np.hypot(cy - CROP_HALF, cx - CROP_HALF) for cy, cx in centres])
+        )
         size = int((labeled == nearest + 1).sum())
         cy, cx = centres[nearest]
-        dx, dy = (xi - HALF + cx) - x, (yi - HALF + cy) - y
+        dx, dy = (xi - CROP_HALF + cx) - x, (yi - CROP_HALF + cy) - y
         if MIN_BLOB <= size <= MAX_BLOB and np.hypot(dx, dy) <= MAX_OFFSET:
-            measured.append((dx, dy, vx, vy, x, y, width, height))
+            measured.append(BallMeasurement(dx, dy, vx, vy, x, y, width, height))
     return measured
 
 

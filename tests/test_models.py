@@ -585,13 +585,13 @@ class TestRSTRHead:
 
         with torch.no_grad():
             fused = torch.cat([logits, attention], dim=1)
-            draft_mdd = head.fusion_conv(fused)
-            expected = torch.sigmoid(draft_mdd)
+            unmasked_draft = head.fusion_conv(fused)
+            expected = torch.sigmoid(unmasked_draft)
 
         head.eval()
         out = head(logits, attention)
         assert torch.allclose(out, expected, atol=0.05), (
-            "At init, RSTRHead output should approximate sigmoid(draft_mdd)"
+            "At init, RSTRHead output should approximate sigmoid(unmasked_draft)"
         )
 
 

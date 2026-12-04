@@ -1,5 +1,6 @@
 import csv
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -155,7 +156,9 @@ def write_moving_square_clip(path: Path, num_frames: int) -> Path:
 def spy_on_video_capture(
     monkeypatch: pytest.MonkeyPatch,
     frame_count: int | None = None,
-    short_pass: tuple[int | None, int] | None = None,
+    *,
+    end_after_frames: int | None = None,
+    on_pass: int | Literal["every"] = "every",
 ) -> dict[str, int]:
     real_capture = cv2.VideoCapture
     stats = {"passes": 0, "open": 0}
@@ -173,10 +176,12 @@ def spy_on_video_capture(
                 stats["passes"] += 1
                 self._pass = stats["passes"]
             self._reads += 1
-            if short_pass is not None:
-                short, length = short_pass
-                if short in (None, self._pass) and self._reads > length:
-                    return False, None
+            if (
+                end_after_frames is not None
+                and on_pass in ("every", self._pass)
+                and self._reads > end_after_frames
+            ):
+                return False, None
             return self._cap.read()
 
         def release(self):

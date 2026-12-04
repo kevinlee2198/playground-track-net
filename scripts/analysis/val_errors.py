@@ -15,6 +15,7 @@ import csv
 import math
 import sys
 from collections import Counter, defaultdict
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -42,7 +43,36 @@ def raw_visibility(label_path) -> dict[int, int]:
         }
 
 
-def decode(heatmap: np.ndarray, threshold: float) -> dict | None:
+class LargestBlob(NamedTuple):
+    binary_centroid_x: float
+    binary_centroid_y: float
+    value_weighted_centroid_x: float
+    value_weighted_centroid_y: float
+    argmax_x: float
+    argmax_y: float
+    size: int
+    peak: float
+    blobs_above_threshold: int
+
+    @property
+    def binary_centroid(self) -> tuple[float, float]:
+        return self.binary_centroid_x, self.binary_centroid_y
+
+    def csv_columns(self) -> dict[str, float | int]:
+        return {
+            "bx": self.binary_centroid_x,
+            "by": self.binary_centroid_y,
+            "wx": self.value_weighted_centroid_x,
+            "wy": self.value_weighted_centroid_y,
+            "ax": self.argmax_x,
+            "ay": self.argmax_y,
+            "size": self.size,
+            "peak": self.peak,
+            "blobs": self.blobs_above_threshold,
+        }
+
+
+def decode(heatmap: np.ndarray, threshold: float) -> LargestBlob | None:
     binary = heatmap > threshold
     labeled, count = ndimage.label(binary)
     if count == 0:
@@ -53,33 +83,40 @@ def decode(heatmap: np.ndarray, threshold: float) -> dict | None:
     by, bx = ndimage.center_of_mass(mask)
     wy, wx = ndimage.center_of_mass(np.where(mask, heatmap, 0.0))
     ay, ax = np.unravel_index(np.argmax(np.where(mask, heatmap, -1.0)), heatmap.shape)
-    return {
-        "bx": bx,
-        "by": by,
-        "wx": wx,
-        "wy": wy,
-        "ax": float(ax),
-        "ay": float(ay),
-        "size": int(sizes[largest - 1]),
-        "peak": float(heatmap[mask].max()),
-        "blobs": count,
-    }
+    return LargestBlob(
+        binary_centroid_x=bx,
+        binary_centroid_y=by,
+        value_weighted_centroid_x=wx,
+        value_weighted_centroid_y=wy,
+        argmax_x=float(ax),
+        argmax_y=float(ay),
+        size=int(sizes[largest - 1]),
+        peak=float(heatmap[mask].max()),
+        blobs_above_threshold=count,
+    )
 
 
 def outcome(
-    position: dict | None, row: dict, limit: float, shift_x: float = 0.0
+    binary_centroid: tuple[float, float] | None,
+    row: dict,
+    limit: float,
+    shift_x: float = 0.0,
 ) -> str:
-    if position is None:
+    if binary_centroid is None:
         prediction = (0.0, 0.0, False)
     else:
-        prediction = (position["bx"] + shift_x, position["by"], True)
+        x, y = binary_centroid
+        prediction = (x + shift_x, y, True)
     label = (row["gx"], row["gy"], bool(row["visible"]))
     return classify_frame(prediction, label, limit)
 
 
 def count_outcomes(rows: list[dict], limit: float, shift_x: float = 0.0) -> Counter:
     return Counter(
-        outcome(row if row["detected"] else None, row, limit, shift_x) for row in rows
+        outcome(
+            (row["bx"], row["by"]) if row["detected"] else None, row, limit, shift_x
+        )
+        for row in rows
     )
 
 
@@ -139,11 +176,16 @@ def score_frames(config: dict, weights: str) -> tuple[list[dict], dict[float, Co
                             "max": float(heatmap.max()),
                         }
                         for threshold in THRESHOLDS:
-                            position = decode(heatmap, threshold)
-                            sweep[threshold][outcome(position, row, 4.0)] += 1
-                        position = decode(heatmap, 0.5)
-                        row["detected"] = int(position is not None)
-                        rows.append(row | (position or {}))
+                            blob = decode(heatmap, threshold)
+                            centroid = (
+                                blob.binary_centroid if blob is not None else None
+                            )
+                            sweep[threshold][outcome(centroid, row, 4.0)] += 1
+                        blob = decode(heatmap, 0.5)
+                        row["detected"] = int(blob is not None)
+                        rows.append(
+                            row | (blob.csv_columns() if blob is not None else {})
+                        )
     return rows, sweep
 
 

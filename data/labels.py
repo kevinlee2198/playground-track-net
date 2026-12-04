@@ -13,13 +13,16 @@ _LAYOUTS: dict[str, tuple[str, str, str, str]] = {
     "tennis": ("file name", "visibility", "x-coordinate", "y-coordinate"),
 }
 
+type SourceVideoPixels = float
+COORD_WHEN_NOT_VISIBLE: SourceVideoPixels = 0.0
+
 
 @dataclass(frozen=True)
 class Label:
     frame: int
     visible: bool
-    x: float
-    y: float
+    x: SourceVideoPixels
+    y: SourceVideoPixels
 
 
 def load_labels(
@@ -54,7 +57,7 @@ def load_labels(
                         f"coordinates ({row[x_col]!r}, {row[y_col]!r})"
                     )
             else:
-                x = y = 0.0
+                x = y = COORD_WHEN_NOT_VISIBLE
             labels.append(Label(frame=frame, visible=visible, x=x, y=y))
 
     labels.sort(key=lambda label: label.frame)

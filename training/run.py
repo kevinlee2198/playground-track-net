@@ -246,14 +246,19 @@ def run_training(config: dict, resume: str | Path | None = None) -> None:
                 "start a new run from it"
             )
     datasets = _build_datasets(config, ("train", "val"))
-    torch.manual_seed(config["seed"])
+    model = _build_seeded_model(config)
     trainer = Trainer(
-        build_model(config), WBCEFocalLoss(), datasets["train"], datasets["val"], config
+        model, WBCEFocalLoss(), datasets["train"], datasets["val"], config
     )
     if resume is not None:
         _warn_config_changes(trainer.load_checkpoint(str(resume)), config)
         logger.info("Resumed from %s at step %d", resume, trainer.global_step)
     trainer.train()
+
+
+def _build_seeded_model(config: dict) -> torch.nn.Module:
+    torch.manual_seed(config["seed"])
+    return build_model(config)
 
 
 _RUN_LENGTH_KEYS = ("epochs", "max_steps")
@@ -477,14 +482,13 @@ def write_label_overlays(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    groups = {c.frames_dir: c.group for c in discover_clips(config["data"])}
     shares = _round_robin_shares(count, {s: len(c) for s, c in candidates.items()})
     paths = []
     for split, n in shares.items():
         frames = candidates[split]
         for k in range(n):
             clip, i = frames[(2 * k + 1) * len(frames) // (2 * n)]
-            group = groups[clip.frames_dir].replace("/", "-")
+            group = clip.group.replace("/", "-")
             stem = clip.frame_paths[i].stem
             path = out_dir / f"{split}_{group}_{clip.frames_dir.name}_{stem}.png"
             if not cv2.imwrite(str(path), _label_overlay(clip, i)):
@@ -552,8 +556,8 @@ def _label_overlay(clip: TrackNetDataset, i: int) -> np.ndarray:
         crop, None, fx=CROP_ZOOM, fy=CROP_ZOOM, interpolation=cv2.INTER_NEAREST
     )
     centre = (
-        round((x - ox + half) * CROP_ZOOM + (CROP_ZOOM - 1) / 2),
-        round((y - oy + half) * CROP_ZOOM + (CROP_ZOOM - 1) / 2),
+        _pixel_centre_after_nearest_zoom(x - ox + half, CROP_ZOOM),
+        _pixel_centre_after_nearest_zoom(y - oy + half, CROP_ZOOM),
     )
     cv2.circle(enlarged, centre, MARKER_RADIUS * CROP_ZOOM, MARKER_BGR, 1)
     cv2.circle(frame, (cx, cy), MARKER_RADIUS, MARKER_BGR, 1)
@@ -563,3 +567,7 @@ def _label_overlay(clip: TrackNetDataset, i: int) -> np.ndarray:
     canvas[:height, :width] = frame
     canvas[:side, width:] = enlarged
     return canvas
+
+
+def _pixel_centre_after_nearest_zoom(coord: float, zoom: int) -> int:
+    return round(coord * zoom + (zoom - 1) / 2)

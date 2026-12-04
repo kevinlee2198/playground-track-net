@@ -169,9 +169,7 @@ def test_inference_appends_the_videos_median_background(tmp_path, monkeypatch):
         img[20:28, 8 + 16 * i : 16 + 16 * i] = 255
         cv2.imwrite(str(video / f"{i:04d}.png"), img)
     model = _RecordingModel()
-    monkeypatch.setattr(
-        "models.load_model", lambda path, device: (model, {"background_frame": True})
-    )
+    _use_model(monkeypatch, model, True)
     args = build_parser().parse_args(
         [
             "infer",
@@ -224,7 +222,7 @@ def _infer_args(source: Path, out_csv: Path, *extra: str) -> argparse.Namespace:
 
 def _use_model(monkeypatch, model: nn.Module, background: bool) -> None:
     monkeypatch.setattr(
-        "models.load_model",
+        "main.load_model",
         lambda path, device: (model, {"background_frame": background}),
     )
 
@@ -388,7 +386,7 @@ def test_background_inference_refuses_a_video_that_decodes_differently(
 ):
     video = write_moving_square_clip(tmp_path / "clip.mp4", 9)
     _use_model(monkeypatch, _MixingModel(), True)
-    spy_on_video_capture(monkeypatch, short_pass=(short_pass, 8))
+    spy_on_video_capture(monkeypatch, end_after_frames=8, on_pass=short_pass)
     with pytest.raises(RuntimeError) as raised:
         run_inference(_infer_args(video, tmp_path / "pred.csv"))
     assert str(raised.value) == (
@@ -405,7 +403,7 @@ def test_background_inference_stops_as_soon_as_the_model_pass_has_more_frames(
     video = write_moving_square_clip(tmp_path / "clip.mp4", 9)
     model = _CountingModel()
     _use_model(monkeypatch, model, True)
-    stats = spy_on_video_capture(monkeypatch, short_pass=(1, counted))
+    stats = spy_on_video_capture(monkeypatch, end_after_frames=counted, on_pass=1)
     with pytest.raises(RuntimeError) as raised:
         run_inference(_infer_args(video, tmp_path / "pred.csv"))
     stopped_at = 3 * (counted // 3 + 1)
@@ -438,7 +436,7 @@ def test_inference_on_a_video_that_decodes_no_frames(tmp_path, monkeypatch, back
     video = write_moving_square_clip(tmp_path / "clip.mp4", 9)
     model = _CountingModel()
     _use_model(monkeypatch, model, background)
-    spy_on_video_capture(monkeypatch, short_pass=(None, 0))
+    spy_on_video_capture(monkeypatch, end_after_frames=0)
     run_inference(_infer_args(video, tmp_path / "pred.csv"))
     assert (tmp_path / "pred.csv").read_text().splitlines() == [
         "Frame,X,Y,Confidence,Visibility"

@@ -1,6 +1,8 @@
 import torch
 import torch.nn as nn
 
+PATCH_SIZE_FOR_FULL_ATTENTION = 16
+
 
 class FactorizedAttentionLayer(nn.Module):
     def __init__(
@@ -60,7 +62,7 @@ class FactorizedAttentionLayer(nn.Module):
 class TSATTHead(nn.Module):
     def __init__(
         self,
-        patch_size: int = 16,
+        patch_size: int = PATCH_SIZE_FOR_FULL_ATTENTION,
         embed_dim: int = 128,
         num_heads: int = 4,
         num_layers: int = 2,
@@ -209,11 +211,11 @@ class RSTRHead(nn.Module):
             )
 
         fused = torch.cat([logits, attention], dim=1)
-        draft_mdd = self.fusion_conv(fused)
+        unmasked_draft = self.fusion_conv(fused)
 
-        draft_masked = self.dropout(draft_mdd)
+        masked_draft = self.dropout(unmasked_draft)
 
-        delta = self.tsatt(draft_masked)
+        delta = self.tsatt(masked_draft)
 
-        refined = draft_mdd + delta
+        refined = unmasked_draft + delta
         return refined if return_logits else self.sigmoid(refined)

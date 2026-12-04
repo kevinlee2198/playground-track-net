@@ -117,7 +117,7 @@ class Trainer:
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        self._set_seed(config["seed"])
+        self._seed_shuffling_and_augmentation(config["seed"])
 
         # Compile in place so state_dict keys stay unprefixed.
         self.model = model.to(self.device)
@@ -195,7 +195,7 @@ class Trainer:
         self.best_f1 = 0.0
         self.epoch_complete = True
 
-    def _set_seed(self, seed: int) -> None:
+    def _seed_shuffling_and_augmentation(self, seed: int) -> None:
         random.seed(seed)
         np.random.seed(seed)
         torch.manual_seed(seed)

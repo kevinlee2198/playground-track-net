@@ -54,9 +54,11 @@ class TrackNetDataset(Dataset):
         stride: int = 3,
         transform: Callable | None = None,
         background: bool = False,
+        group: str = "",
     ) -> None:
         if stride not in STRIDES:
             raise ValueError(f"stride must be one of {STRIDES}, got {stride}")
+        self.group = group
         self.frames_dir = Path(frames_dir)
         self.height = height
         self.width = width
