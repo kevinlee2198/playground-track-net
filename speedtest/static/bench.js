@@ -233,6 +233,8 @@ async function loadTensors(variant) {
 }
 
 async function selectBackend(backend) {
+  // TensorFlow.js names a backend as the one in use before it has started
+  // it, so the name alone does not say that one is running.
   if (tf.getBackend() === backend.name && tf.engine().backendInstance) return;
   try {
     let started;
@@ -243,6 +245,8 @@ async function selectBackend(backend) {
     }
     if (!started) throw new Error(`${backend.label} is not available in this browser`);
   } catch (error) {
+    // A start that failed or is still pending makes TensorFlow.js refuse
+    // every later call, on any backend, until the engine is reset.
     releaseBackend();
     throw error;
   }

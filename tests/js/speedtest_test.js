@@ -1,4 +1,4 @@
-//   node tests/js/speedtest_test.js speedtest/static <fixture.json> <pack dir>
+// Usage: node tests/js/speedtest_test.js speedtest/static <fixture.json> <pack dir>
 // The fixture holds values computed by Python; the pack is a small one written
 // by speedtest.pack. Prints {"passed": [names], "failed": [{name, message}]}.
 "use strict";

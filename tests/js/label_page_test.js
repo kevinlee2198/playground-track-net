@@ -1,4 +1,4 @@
-//   node tests/js/label_page_test.js labeling/static
+// Usage: node tests/js/label_page_test.js labeling/static
 // Prints {"passed": [names], "failed": [{name, message}]} as JSON.
 "use strict";
 const fs = require("fs");

@@ -22,6 +22,8 @@ from inference.tracker import KalmanBallTracker
 from tests.conftest import CLIP_SIZE, spy_on_video_capture, write_moving_square_clip
 from utils.visualization import draw_ball_on_frame
 
+REPO = Path(__file__).parents[1]
+
 
 class TestPreprocessFrame:
     def test_resize_and_normalize(self):
@@ -416,9 +418,6 @@ class TestKalmanBallTracker:
         tracker.reset()
         x, y = tracker.predict()
         assert x == 0.0 and y == 0.0
-
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 class TestCLI:

@@ -1,4 +1,4 @@
-//   node tests/js/speedtest_page_test.js speedtest/static
+// Usage: node tests/js/speedtest_page_test.js speedtest/static
 // Prints {"passed": [names], "failed": [{name, message}]} as JSON.
 "use strict";
 const fs = require("fs");
